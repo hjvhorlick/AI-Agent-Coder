@@ -1,0 +1,572 @@
+"""Application service: the single facade the UI talks to.
+
+Owns chat/model/project state, the activity log, background coding runs
+(OpenCode subprocesses) and model tests (direct HF chat calls). The HTTP
+server and the desktop shell are thin transports over this class, which
+keeps all interesting behaviour unit-testable without any UI.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from . import fallback_models
+from .hf_client import HFClient, HFError, ModelInfo, rank_models
+from .opencode_runner import OpenCodeInfo, OpenCodeRunner, wrap_windows_cmd
+from .redact import redact
+from .secret_store import SecretStore
+from .settings import SettingsStore
+
+MODEL_CACHE_TTL = 600  # seconds
+MAX_ACTIVITY = 500
+TEST_SYSTEM_PROMPT = (
+    "You are a helpful coding assistant. Answer concisely and practically."
+)
+
+
+class ServiceError(Exception):
+    """User-facing error (message safe to show in the UI)."""
+
+
+class AppService:
+    def __init__(self, settings_store: SettingsStore, secret_store: SecretStore,
+                 hf_client: HFClient | None = None,
+                 runner: OpenCodeRunner | None = None):
+        self._settings_store = settings_store
+        self._secrets = secret_store
+        self._hf = hf_client or HFClient()
+        self._runner = runner or OpenCodeRunner()
+        self._lock = threading.RLock()
+
+        self._activity: list[dict] = []
+        self._activity_seq = 0
+        self._messages: list[dict] = []
+        self._msg_seq = 0
+        self._running = False
+        self._run_id = 0
+        self._handle = None
+        self._last_run: dict | None = None
+        self._session_id = ""
+        self._session_key: tuple[str, str] | None = None
+        self._installing = False
+
+        self._model_cache: dict | None = None
+        # Token is read once into memory; never sent back to the frontend.
+        try:
+            self._token: str | None = secret_store.get()
+        except Exception:
+            self._token = None
+
+        # Locate OpenCode now (cheap), probe it in the background (slow-ish).
+        settings = settings_store.get()
+        self._opencode_exe = self._find_exe(settings.opencode_path)
+        self._opencode_info = OpenCodeInfo(
+            found=False, path=self._opencode_exe or "",
+            error="" if self._opencode_exe else "OpenCode executable not found.")
+        self._opencode_detected = False
+        threading.Thread(target=self._detect_background, daemon=True).start()
+        if self._token and self._opencode_exe:
+            threading.Thread(target=self._sync_opencode_auth, daemon=True).start()
+
+    # -- internal helpers ---------------------------------------------------
+    def _find_exe(self, override: str) -> str:
+        from .opencode_runner import find_opencode
+        return find_opencode(override) or ""
+
+    def _detect_background(self) -> None:
+        if self._opencode_exe:
+            info = self._runner.detect(self._opencode_exe)
+        else:
+            info = self._opencode_info
+        with self._lock:
+            self._opencode_info = info
+            self._opencode_detected = True
+
+    def _sync_opencode_auth(self) -> None:
+        with self._lock:
+            info, token = self._opencode_info, self._token
+        if token and info.found:
+            try:
+                self._runner.ensure_auth(info, token)
+            except Exception:
+                pass
+
+    def _append_activity(self, kind: str, text: str, tool: str = "") -> dict:
+        with self._lock:
+            self._activity_seq += 1
+            entry = {
+                "seq": self._activity_seq,
+                "ts": time.time(),
+                "kind": kind,
+                "text": redact(text, [self._token or ""]),
+                "tool": tool,
+            }
+            self._activity.append(entry)
+            if len(self._activity) > MAX_ACTIVITY:
+                self._activity = self._activity[-MAX_ACTIVITY:]
+            return entry
+
+    def _append_message(self, role: str, text: str, error: bool = False) -> dict:
+        with self._lock:
+            self._msg_seq += 1
+            msg = {
+                "seq": self._msg_seq,
+                "id": self._msg_seq,
+                "role": role,
+                "text": redact(text, [self._token or ""]),
+                "ts": time.time(),
+                "error": error,
+            }
+            self._messages.append(msg)
+            return msg
+
+    def _info(self) -> OpenCodeInfo:
+        with self._lock:
+            return self._opencode_info
+
+    def _require_opencode(self) -> OpenCodeInfo:
+        info = self._info()
+        if not info.found:
+            if info.path:
+                self.detect_opencode(refresh=True)
+                info = self._info()
+            if not info.found:
+                raise ServiceError(
+                    "OpenCode was not found on this computer. Open Settings → "
+                    "OpenCode to install it or set its path.")
+        return info
+
+    # -- status ---------------------------------------------------------------
+    def get_status(self) -> dict:
+        with self._lock:
+            settings = self._settings_store.get()
+            info = self._opencode_info
+            detected = self._opencode_detected
+            installing = self._installing
+            models_meta = None
+            if self._model_cache:
+                models_meta = {
+                    "source": self._model_cache["source"],
+                    "fetched_at": self._model_cache.get("fetched_at_ts"),
+                    "error": self._model_cache.get("error"),
+                    "count": len(self._model_cache["models"]),
+                    "free_count": sum(1 for m in self._model_cache["models"] if m.is_free),
+                }
+            return {
+                "has_token": self._token is not None,
+                "token_storage": self._secrets.description,
+                "settings": settings.to_dict(),
+                "opencode": {**info.to_dict(), "pending": not detected},
+                "opencode_installing": installing,
+                "running": self._running,
+                "models_meta": models_meta,
+                "onboarding": {
+                    "token": self._token is not None,
+                    "model": bool(settings.hf_model),
+                    "project": bool(settings.project_dir),
+                    "opencode": info.found,
+                },
+            }
+
+    def detect_opencode(self, path: str | None = None, refresh: bool = True) -> dict:
+        with self._lock:
+            if path is not None:
+                self._settings_store.update(opencode_path=path)
+                self._opencode_exe = self._find_exe(path)
+            exe = self._opencode_exe
+        if not exe:
+            info = OpenCodeInfo(found=False, error="OpenCode executable not found.")
+        else:
+            info = self._runner.detect(exe, refresh=refresh)
+        with self._lock:
+            self._opencode_info = info
+            self._opencode_detected = True
+        if info.found and self._token:
+            self._runner.ensure_auth(info, self._token)
+        return {**info.to_dict(), "pending": False}
+
+    # -- token ------------------------------------------------------------------
+    def save_token(self, token: str) -> dict:
+        token = (token or "").strip()
+        if not token:
+            raise ServiceError("Paste your Hugging Face token first.")
+        verified = False
+        user = None
+        warning = None
+        try:
+            user = self._hf.validate_token(token)["name"]
+            verified = True
+        except HFError as exc:
+            if exc.status in (401, 403):
+                raise ServiceError(exc.message) from exc
+            warning = ("Saved, but we couldn't verify it right now "
+                       f"({exc.message}) You can check it again later in Settings.")
+        self._secrets.set(token)
+        with self._lock:
+            self._token = token
+        self._append_activity("info", f"Hugging Face token saved ({self._secrets.description}).")
+        info = self._info()
+        if info.found:
+            for w in self._runner.ensure_auth(info, token):
+                self._append_activity("info", w)
+        return {
+            "ok": True,
+            "verified": verified,
+            "user": user,
+            "warning": warning,
+            "has_token": True,
+            "token_storage": self._secrets.description,
+        }
+
+    def remove_token(self) -> dict:
+        self._secrets.delete()
+        with self._lock:
+            self._token = None
+        info = self._info()
+        if info.found:
+            try:
+                self._runner.remove_auth(info)
+            except Exception:
+                pass
+        self._append_activity("info", "Hugging Face token removed from this app and from OpenCode.")
+        return {"ok": True, "has_token": False}
+
+    def validate_saved_token(self) -> dict:
+        with self._lock:
+            token = self._token
+        if not token:
+            raise ServiceError("No token saved yet.")
+        try:
+            user = self._hf.validate_token(token)["name"]
+            return {"ok": True, "user": user}
+        except HFError as exc:
+            raise ServiceError(exc.message) from exc
+
+    # -- models -------------------------------------------------------------------
+    def list_models(self, refresh: bool = False) -> dict:
+        with self._lock:
+            cache = self._model_cache
+        fresh = cache and (time.time() - cache["fetched_at_ts"] < MODEL_CACHE_TTL)
+        if fresh and not refresh:
+            return self._models_payload(cache)
+        try:
+            models = self._hf.list_models()
+            payload = {"models": models, "source": "live", "error": None}
+        except HFError as exc:
+            if cache:
+                payload = {**cache, "models": cache["models"], "source": cache["source"],
+                           "error": f"Refresh failed ({exc.message}) Showing the previous list."}
+                return self._models_payload(payload, keep_ts=True)
+            payload = {
+                # Curated order preserved: first entry is the offline default.
+                "models": [ModelInfo(id=i) for i in fallback_models.fallback_model_ids()],
+                "source": "fallback",
+                "error": f"Couldn't fetch the live model list ({exc.message}) Showing a built-in offline list.",
+            }
+        payload["fetched_at_ts"] = time.time()
+        with self._lock:
+            self._model_cache = payload
+            selected = self._settings_store.get().hf_model
+            ids = {m.id for m in payload["models"]}
+        if selected not in ids and payload["models"]:
+            self._apply_model(payload["models"][0].id, configure=False)
+        return self._models_payload(payload)
+
+    def _models_payload(self, cache: dict, keep_ts: bool = False) -> dict:
+        return {
+            "source": cache["source"],
+            "error": cache.get("error"),
+            "fetched_at": cache.get("fetched_at_ts"),
+            "models": [m.to_dict() for m in cache["models"]],
+        }
+
+    def _apply_model(self, model_id: str, configure: bool = True) -> None:
+        self._settings_store.update(hf_model=model_id)
+        with self._lock:
+            key = (self._settings_store.get().project_dir, model_id)
+            if self._session_key != key:
+                self._session_key = key
+                if configure:
+                    self._session_id = ""
+        info = self._info()
+        if configure and info.found and model_id:
+            try:
+                for w in self._runner.ensure_model_config(
+                        info, model_id, self._settings_store.get().bill_to_org):
+                    self._append_activity("info", w)
+            except Exception:
+                pass
+
+    def select_model(self, model_id: str) -> dict:
+        model_id = (model_id or "").strip()
+        if not model_id:
+            raise ServiceError("Choose a model first.")
+        # Reject typos that aren't in the (possibly cached) catalogue.
+        with self._lock:
+            cache = self._model_cache
+        if cache and model_id not in {m.id for m in cache["models"]}:
+            raise ServiceError(f"Unknown model '{model_id}'. Refresh the model list and try again.")
+        self._apply_model(model_id, configure=True)
+        self._append_activity("info", f"Model set to {model_id} (applies to the next message).")
+        return {"ok": True, "model": model_id}
+
+    # -- settings -----------------------------------------------------------------------
+    def update_settings(self, body: dict) -> dict:
+        changes: dict = {}
+        if "bill_to_org" in body:
+            changes["bill_to_org"] = str(body.get("bill_to_org") or "").strip()
+        if "auto_approve" in body:
+            changes["auto_approve"] = bool(body.get("auto_approve"))
+        if "agent" in body and body.get("agent") in ("build", "plan"):
+            changes["agent"] = body["agent"]
+        if changes:
+            self._settings_store.update(**changes)
+        return {"ok": True, "settings": self.get_status()["settings"]}
+
+    # -- project ----------------------------------------------------------------------
+    def select_project(self, path: str) -> dict:
+        p = Path(path or "").expanduser()
+        if not str(p) or not p.is_dir():
+            raise ServiceError(f"'{path}' is not an existing folder. Use Browse to pick a project folder.")
+        resolved = str(p.resolve())
+        self._settings_store.update(project_dir=resolved)
+        with self._lock:
+            key = (resolved, self._settings_store.get().hf_model)
+            if self._session_key != key:
+                self._session_key = key
+                self._session_id = ""
+        self._append_activity("info", f"Project folder: {resolved}")
+        return {"ok": True, "project_dir": resolved}
+
+    # -- coding runs ---------------------------------------------------------------
+    def start_task(self, prompt: str, agent: str | None = None) -> dict:
+        prompt = (prompt or "").strip()
+        if not prompt:
+            raise ServiceError("Describe what you want the coding agent to do.")
+        with self._lock:
+            if self._running:
+                raise ServiceError("A task is already running. Stop it before sending another.")
+            settings = self._settings_store.get()
+            token = self._token
+        if not token:
+            raise ServiceError("Add your Hugging Face token in Settings first "
+                               "(it powers both model tests and OpenCode).")
+        if agent is None:
+            agent = settings.agent
+        if agent not in ("build", "plan"):
+            raise ServiceError("Agent must be 'build' or 'plan'.")
+        if not settings.hf_model:
+            raise ServiceError("Choose a Hugging Face model first.")
+        if not settings.project_dir or not Path(settings.project_dir).is_dir():
+            raise ServiceError("Choose a project folder first.")
+        info = self._require_opencode()
+
+        with self._lock:
+            key = (settings.project_dir, settings.hf_model)
+            if self._session_key != key:
+                self._session_key = key
+                self._session_id = ""
+            session_id = self._session_id
+            self._run_id += 1
+            run_id = self._run_id
+            self._running = True
+
+        # Keep OpenCode's own credential/config in sync (best effort).
+        for w in self._runner.ensure_auth(info, token):
+            self._append_activity("info", w)
+        for w in self._runner.ensure_model_config(info, settings.hf_model, settings.bill_to_org):
+            self._append_activity("info", w)
+
+        self._append_message("user", prompt)
+        self._append_activity(
+            "info",
+            f"Started OpenCode ({agent} agent) with {settings.hf_model} in {settings.project_dir}")
+
+        def worker():
+            result_reply = ""
+            try:
+                handle = self._runner.start(
+                    info, settings.project_dir, prompt,
+                    model_id=settings.hf_model, agent=agent,
+                    session_id=session_id, token=token,
+                    auto_approve=settings.auto_approve)
+                with self._lock:
+                    self._handle = handle
+                def _on_event(ev):
+                    # Prose goes to the chat log; the Activity panel is
+                    # reserved for tools/steps/errors so it stays readable.
+                    if ev.kind != "text":
+                        self._append_activity(ev.kind, ev.text, ev.tool)
+
+                result = handle.stream(_on_event)
+                with self._lock:
+                    if result.session_id:
+                        self._session_id = result.session_id
+                    self._last_run = {
+                        "run_id": run_id,
+                        "returncode": result.returncode,
+                        "tool_calls": result.tool_calls,
+                        "stopped": result.stopped,
+                        "session_id": result.session_id,
+                    }
+                if result.reply:
+                    result_reply = result.reply
+                    self._append_message("assistant", result.reply)
+                if result.stopped:
+                    self._append_activity("info", "Run stopped.")
+                    if not result.reply:
+                        self._append_message("assistant", "Stopped.", error=True)
+                elif result.returncode not in (0, None):
+                    tail = "\n".join(result.tail[-3:])
+                    msg = f"OpenCode ended with exit code {result.returncode}."
+                    if tail:
+                        msg += f"\n\nLast activity:\n{tail}"
+                    if not result.reply:
+                        self._append_message("assistant", msg, error=True)
+                    else:
+                        self._append_activity("error", msg)
+                else:
+                    self._append_activity("info", "Done.")
+                    if not result.reply:
+                        self._append_message(
+                            "assistant",
+                            "(OpenCode finished without a text reply — see the Activity panel.)")
+            except Exception as exc:  # never leave the UI spinning forever
+                self._append_message("assistant", f"Something went wrong: {redact(str(exc), [token])}",
+                                     error=True)
+                self._append_activity("error", f"Run failed: {exc}")
+            finally:
+                with self._lock:
+                    self._running = False
+                    self._handle = None
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "run_id": run_id, "agent": agent}
+
+    def stop_task(self) -> dict:
+        with self._lock:
+            handle, running = self._handle, self._running
+        if not running:
+            return {"ok": True, "running": False}
+        self._append_activity("info", "Stop requested…")
+        if handle is not None:
+            handle.stop()
+        return {"ok": True, "running": True}
+
+    def poll(self, activity_since: int = 0, msg_since: int = 0) -> dict:
+        with self._lock:
+            return {
+                "activity": [a for a in self._activity if a["seq"] > activity_since],
+                "activity_seq": self._activity_seq,
+                "messages": [m for m in self._messages if m["seq"] > msg_since],
+                "messages_seq": self._msg_seq,
+                "running": self._running,
+                "last_run": self._last_run,
+                "opencode_installing": self._installing,
+            }
+
+    # -- direct model tests ---------------------------------------------------------
+    def _model_info(self, model_id: str) -> ModelInfo | None:
+        with self._lock:
+            cache = self._model_cache
+        if cache:
+            for m in cache["models"]:
+                if m.id == model_id:
+                    return m
+        return None
+
+    def test_model(self, model_id: str, prompt: str) -> dict:
+        with self._lock:
+            token = self._token
+        if not token:
+            raise ServiceError("Add your Hugging Face token in Settings first.")
+        prompt = (prompt or "").strip()
+        if not prompt:
+            raise ServiceError("Type a test prompt first.")
+        messages = [
+            {"role": "system", "content": TEST_SYSTEM_PROMPT},
+            {"role": "user", "content": prompt},
+        ]
+        result = self._hf.chat_completion(token, model_id, messages)
+        info = self._model_info(model_id)
+        return {
+            "model": model_id,
+            "ok": True,
+            "text": redact(result.text, [token]),
+            "latency_ms": result.latency_ms,
+            "prompt_tokens": result.prompt_tokens,
+            "completion_tokens": result.completion_tokens,
+            "approx_cost_usd": result.approx_cost_usd(info),
+            "is_free": info.is_free if info else None,
+        }
+
+    def compare_models(self, model_ids: list[str], prompt: str) -> dict:
+        ids = [m.strip() for m in (model_ids or []) if m and m.strip()]
+        if not ids:
+            raise ServiceError("Pick at least one model to test.")
+        if len(ids) > 3:
+            ids = ids[:3]
+        self._append_activity("info", f"Testing {len(ids)} model(s) directly (no file access).")
+
+        def one(model_id: str) -> dict:
+            try:
+                return self.test_model(model_id, prompt)
+            except HFError as exc:
+                return {"model": model_id, "ok": False, "error": exc.message,
+                        "status": exc.status, "text": "", "latency_ms": None}
+            except ServiceError as exc:
+                return {"model": model_id, "ok": False, "error": str(exc),
+                        "text": "", "latency_ms": None}
+
+        with ThreadPoolExecutor(max_workers=len(ids)) as pool:
+            results = list(pool.map(one, ids))
+        return {"results": results}
+
+    # -- OpenCode install ---------------------------------------------------------------
+    def install_opencode(self) -> dict:
+        npm = shutil.which("npm")
+        if not npm:
+            raise ServiceError(
+                "Node.js (npm) wasn't found, which OpenCode needs for this install. "
+                "Install Node.js LTS from nodejs.org, or download OpenCode from "
+                "opencode.ai and set its path in Settings.")
+        with self._lock:
+            if self._installing:
+                raise ServiceError("OpenCode installation is already running.")
+            self._installing = True
+        self._append_activity("info", "Installing OpenCode via npm (this can take a minute)…")
+
+        def worker():
+            try:
+                cmd = wrap_windows_cmd(npm, ["install", "-g", "opencode-ai"])
+                kwargs: dict = {}
+                if self._runner._popen is subprocess.Popen and hasattr(subprocess, "CREATE_NO_WINDOW"):
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    universal_newlines=True, encoding="utf-8", errors="replace", **kwargs)
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    line = line.strip()
+                    if line:
+                        self._append_activity("info", f"npm: {line[:200]}")
+                proc.wait()
+                if proc.returncode == 0:
+                    self._append_activity("info", "OpenCode installed.")
+                else:
+                    self._append_activity("error", f"npm install failed (exit {proc.returncode}). "
+                                                   "See Settings for manual install steps.")
+            except Exception as exc:
+                self._append_activity("error", f"OpenCode install failed: {exc}")
+            finally:
+                with self._lock:
+                    self._installing = False
+                    self._opencode_exe = self._find_exe(self._settings_store.get().opencode_path)
+                self.detect_opencode(refresh=True)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return {"ok": True, "installing": True}

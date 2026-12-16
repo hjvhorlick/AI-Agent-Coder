@@ -1,0 +1,5 @@
+# The app core uses only the Python standard library.
+# PyWebView provides the lightweight native desktop window on Windows
+# (renders via the preinstalled Edge WebView2). If it's unavailable the
+# app falls back to opening the same UI in the default browser.
+pywebview>=4.4,<6

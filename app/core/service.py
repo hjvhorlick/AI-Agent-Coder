@@ -68,6 +68,7 @@ class AppService:
             found=False, path=self._opencode_exe or "",
             error="" if self._opencode_exe else "OpenCode executable not found.")
         self._opencode_detected = False
+        self._detect_gen = 0  # guards the background probe against clobbering explicit detects
         threading.Thread(target=self._detect_background, daemon=True).start()
         if self._token and self._opencode_exe:
             threading.Thread(target=self._sync_opencode_auth, daemon=True).start()
@@ -78,11 +79,13 @@ class AppService:
         return find_opencode(override) or ""
 
     def _detect_background(self) -> None:
-        if self._opencode_exe:
-            info = self._runner.detect(self._opencode_exe)
-        else:
-            info = self._opencode_info
         with self._lock:
+            gen, exe = self._detect_gen, self._opencode_exe
+            initial = self._opencode_info
+        info = self._runner.detect(exe) if exe else initial
+        with self._lock:
+            if gen != self._detect_gen:
+                return  # an explicit detect superseded this probe
             self._opencode_info = info
             self._opencode_detected = True
 
@@ -174,6 +177,7 @@ class AppService:
 
     def detect_opencode(self, path: str | None = None, refresh: bool = True) -> dict:
         with self._lock:
+            self._detect_gen += 1  # supersede any in-flight background probe
             if path is not None:
                 self._settings_store.update(opencode_path=path)
                 self._opencode_exe = self._find_exe(path)

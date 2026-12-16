@@ -69,13 +69,35 @@ class DpapiSecretStore:  # pragma: no cover - Windows only
         self._path = Path(path)
         self._crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
         self._kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        # Explicit signatures matter: without them ctypes passes the
+        # description string as ANSI bytes, but the API expects LPCWSTR.
+        blob_ptr = ctypes.POINTER(_DataBlob)
+        self._crypt32.CryptProtectData.argtypes = [
+            blob_ptr, ctypes.c_wchar_p, blob_ptr, ctypes.c_void_p,
+            ctypes.c_void_p, wintypes.DWORD, blob_ptr,
+        ]
+        self._crypt32.CryptProtectData.restype = wintypes.BOOL
+        self._crypt32.CryptUnprotectData.argtypes = [
+            blob_ptr, ctypes.POINTER(ctypes.c_wchar_p), blob_ptr,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, blob_ptr,
+        ]
+        self._crypt32.CryptUnprotectData.restype = wintypes.BOOL
+        self._kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        self._kernel32.LocalFree.restype = ctypes.c_void_p
 
     @property
     def description(self) -> str:
         return "encrypted with Windows DPAPI (tied to your Windows login)"
 
+    @staticmethod
+    def _blob(data: bytes):
+        # Caller must keep the buffer alive while the blob is in use.
+        buf = (ctypes.c_byte * len(data)).from_buffer_copy(data)
+        blob = _DataBlob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+        return blob, buf
+
     def _protect(self, data: bytes) -> bytes:
-        blob_in = _DataBlob(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_byte)))
+        blob_in, _buf = self._blob(data)
         blob_out = _DataBlob()
         ok = self._crypt32.CryptProtectData(
             ctypes.byref(blob_in), "AI Coding Assistant HF token", None, None, None, 0, ctypes.byref(blob_out)
@@ -88,7 +110,7 @@ class DpapiSecretStore:  # pragma: no cover - Windows only
             self._kernel32.LocalFree(blob_out.pbData)
 
     def _unprotect(self, data: bytes) -> bytes:
-        blob_in = _DataBlob(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_byte)))
+        blob_in, _buf = self._blob(data)
         blob_out = _DataBlob()
         ok = self._crypt32.CryptUnprotectData(
             ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)

@@ -1,0 +1,240 @@
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from fake_doubles import FakeHFClient, FakePopenFactory  # noqa: E402
+from app.core.hf_client import HFError  # noqa: E402
+from app.core.opencode_runner import OpenCodeRunner  # noqa: E402
+from app.core.secret_store import MemorySecretStore  # noqa: E402
+from app.core.service import AppService, ServiceError  # noqa: E402
+from app.core.settings import SettingsStore  # noqa: E402
+
+
+def wait_until(predicate, timeout=6.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+class ServiceFixture(unittest.TestCase):
+    def make_service(self, td, hf=None, lines=None, returncode=0):
+        tmp = Path(td)
+        project = tmp / "project"
+        project.mkdir(exist_ok=True)
+        exe = tmp / "opencode"
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        factory = FakePopenFactory(lines=lines or [], returncode=returncode)
+        service = AppService(
+            settings_store=SettingsStore(data_dir=tmp),
+            secret_store=MemorySecretStore(),
+            hf_client=hf or FakeHFClient(),
+            runner=OpenCodeRunner(popen_factory=factory),
+        )
+        info = service.detect_opencode(path=str(exe), refresh=True)
+        assert info["found"], info
+        return service, factory, project, exe
+
+
+RUN_LINES = [
+    '{"type":"step_start","sessionID":"ses_42","part":{"type":"step-start","step":1}}',
+    '{"type":"tool_use","sessionID":"ses_42","part":{"type":"tool","tool":"read","callID":"c1",'
+    '"state":{"status":"completed","input":{"filePath":"main.py"}}}}',
+    '{"type":"text","sessionID":"ses_42","part":{"type":"text","text":"Hello "}}',
+    '{"type":"text","sessionID":"ses_42","part":{"type":"text","text":"world"}}',
+]
+
+
+class TestTokenFlow(ServiceFixture):
+    def test_save_valid_token(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            result = service.save_token("hf_valid")
+            self.assertTrue(result["verified"])
+            self.assertEqual(result["user"], "Test User")
+            self.assertTrue(service.get_status()["has_token"])
+
+    def test_save_rejected_token_raises_and_stores_nothing(self):
+        with tempfile.TemporaryDirectory() as td:
+            hf = FakeHFClient(validate_error=HFError("bad token", status=401))
+            service, *_ = self.make_service(td, hf=hf)
+            with self.assertRaises(ServiceError):
+                service.save_token("hf_bad")
+            self.assertFalse(service.get_status()["has_token"])
+
+    def test_save_token_offline_saves_with_warning(self):
+        with tempfile.TemporaryDirectory() as td:
+            hf = FakeHFClient(validate_error=HFError("Could not reach HF"))
+            service, *_ = self.make_service(td, hf=hf)
+            result = service.save_token("hf_offline")
+            self.assertFalse(result["verified"])
+            self.assertIn("verify", result["warning"])
+            self.assertTrue(service.get_status()["has_token"])
+
+    def test_token_never_appears_in_status(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            service.save_token("hf_super_secret_value")
+            self.assertNotIn("hf_super_secret_value", json.dumps(service.get_status()))
+            self.assertNotIn("hf_super_secret_value", json.dumps(service.poll()))
+
+    def test_remove_token(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            service.save_token("hf_x")
+            service.remove_token()
+            self.assertFalse(service.get_status()["has_token"])
+
+
+class TestModels(ServiceFixture):
+    def test_default_model_is_first_ranked_free_tools(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            data = service.list_models()
+            self.assertEqual(data["source"], "live")
+            # settings should have been auto-pointed at the top-ranked model
+            self.assertEqual(service.get_status()["settings"]["hf_model"],
+                             "openai/gpt-oss-120b")
+            free_ids = [m["id"] for m in data["models"] if m["is_free"]]
+            self.assertIn("openai/gpt-oss-120b", free_ids)
+            self.assertIn("some/chat-model", free_ids)
+
+    def test_select_unknown_model_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            service.list_models()
+            with self.assertRaises(ServiceError):
+                service.select_model("nope/not-real")
+            service.select_model("expensive/big-model")  # known id works
+            self.assertEqual(service.get_status()["settings"]["hf_model"],
+                             "expensive/big-model")
+
+    def test_fallback_when_hf_unreachable_and_cache_empty(self):
+        class BrokenHF(FakeHFClient):
+            def list_models(self):
+                raise HFError("Could not reach Hugging Face")
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td, hf=BrokenHF(models=[]))
+            data = service.list_models()
+            self.assertEqual(data["source"], "fallback")
+            self.assertTrue(data["models"])
+            # curated first entry becomes the default (and does not crash)
+            self.assertEqual(service.get_status()["settings"]["hf_model"],
+                             "Qwen/Qwen2.5-Coder-32B-Instruct")
+
+
+class TestProject(ServiceFixture):
+    def test_select_project(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, _, project, _ = self.make_service(td)
+            service.select_project(str(project))
+            self.assertEqual(service.get_status()["settings"]["project_dir"], str(project.resolve()))
+
+    def test_missing_project_rejected(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            with self.assertRaises(ServiceError):
+                service.select_project(str(Path(td) / "does-not-exist"))
+
+
+class TestCodingRun(ServiceFixture):
+    def _ready_service(self, td, **kw):
+        service, factory, project, _ = self.make_service(td, lines=RUN_LINES, **kw)
+        service.save_token("hf_valid")
+        service.list_models()
+        service.select_project(str(project))
+        return service, factory
+
+    def test_full_run_and_session_continuity(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, factory = self._ready_service(td)
+            result = service.start_task("Fix the bug")
+            self.assertTrue(result["ok"])
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            poll = service.poll()
+            texts = [m["text"] for m in poll["messages"] if m["role"] == "assistant"]
+            self.assertEqual(texts, ["Hello world"])
+            activity_text = " ".join(a["text"] for a in poll["activity"])
+            self.assertIn("main.py", activity_text)
+            self.assertEqual(service._last_run["session_id"], "ses_42")
+            run_cmd = factory.run_procs[-1].cmd
+            self.assertIn("huggingface/openai/gpt-oss-120b", run_cmd)
+
+            # second message continues the captured session
+            service.start_task("And also add tests")
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            run_cmd2 = factory.run_procs[-1].cmd
+            self.assertIn("--session", run_cmd2)
+            self.assertIn("ses_42", run_cmd2)
+
+    def test_failed_run_reports_exit_code(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, factory, project, _ = self.make_service(td, lines=[], returncode=3)
+            service.save_token("hf_valid")
+            service.list_models()
+            service.select_project(str(project))
+            service.start_task("Do it")
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            msgs = [m for m in service.poll()["messages"] if m["role"] == "assistant"]
+            self.assertTrue(msgs and msgs[0]["error"])
+            self.assertIn("exit code 3", msgs[0]["text"])
+
+    def test_validation_errors(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, factory, project, _ = self.make_service(td)
+            service.list_models()
+            service.select_project(str(project))
+            with self.assertRaises(ServiceError) as ctx:
+                service.start_task("anything")
+            self.assertIn("token", str(ctx.exception).lower())
+            service.save_token("hf_valid")
+            with self.assertRaises(ServiceError):
+                service.start_task("   ")
+
+
+class TestTestAndCompare(ServiceFixture):
+    def test_test_model_cost_and_shape(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            service.list_models()
+            service.save_token("hf_valid")
+            out = service.test_model("Qwen/Qwen2.5-Coder-32B-Instruct", "hi")
+            self.assertTrue(out["ok"])
+            self.assertEqual(out["latency_ms"], 42)
+            # 1000 in @ $0.07 + 500 out @ $0.07 per 1M = $0.000105
+            self.assertAlmostEqual(out["approx_cost_usd"], 0.000105, places=9)
+
+    def test_compare_mixed_results(self):
+        hf = FakeHFClient(chat_errors={
+            "expensive/big-model": HFError("Model busy (503)", status=503)})
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td, hf=hf)
+            service.list_models()
+            service.save_token("hf_valid")
+            out = service.compare_models(
+                ["some/chat-model", "expensive/big-model"], "hello?")
+            by_id = {r["model"]: r for r in out["results"]}
+            self.assertTrue(by_id["some/chat-model"]["ok"])
+            self.assertFalse(by_id["expensive/big-model"]["ok"])
+            self.assertIn("busy", by_id["expensive/big-model"]["error"].lower())
+            self.assertTrue(by_id["some/chat-model"]["is_free"])
+
+    def test_compare_requires_token_and_models(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            with self.assertRaises(ServiceError):
+                service.compare_models([], "hi")
+            with self.assertRaises(ServiceError):
+                service.test_model("some/chat-model", "hi")  # no token yet
+
+
+if __name__ == "__main__":
+    unittest.main()

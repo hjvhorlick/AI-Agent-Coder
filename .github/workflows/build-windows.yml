@@ -1,0 +1,66 @@
+name: Build Windows app
+
+# Builds a real Windows .exe on a hosted Windows runner:
+#   * manually:  Actions tab -> "Build Windows app" -> Run workflow
+#   * on tags:   pushing a v* tag (e.g. v1.0.0) attaches the zip to the release flow below
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tests (incl. Windows DPAPI storage test)
+        shell: cmd
+        run: |
+          python -m unittest discover -s tests -v > test-output.txt 2>&1
+          type test-output.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Annotate failures (visible in the run summary)
+        if: failure()
+        shell: pwsh
+        run: |
+          $lines = Get-Content test-output.txt
+          $interesting = @($lines | Where-Object { $_ -match '^(FAIL|ERROR):' } | Select-Object -First 5)
+          $interesting += @($lines | Where-Object { $_ -match '^Ran \d+ tests' })
+          $interesting += @($lines | Where-Object { $_ -match '^(OK|FAILED)' } | Select-Object -Last 1)
+          foreach ($line in $interesting) { Write-Host "::error::test-output: $line" }
+
+      - name: Upload test output on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output
+          path: test-output.txt
+          if-no-files-found: ignore
+
+      - name: Install packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build AICodingAssistant.exe
+        run: pyinstaller --noconfirm packaging\AICodingAssistant.spec
+
+      - name: Zip the app folder
+        shell: pwsh
+        run: Compress-Archive -Path dist\AICodingAssistant -DestinationPath AICodingAssistant-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AICodingAssistant-windows
+          path: AICodingAssistant-windows.zip
+          if-no-files-found: error

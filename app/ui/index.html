@@ -191,6 +191,11 @@
             <button id="saveTokenBtn" class="btn primary" type="button">Save &amp; verify</button>
           </span>
         </label>
+        <p class="muted small">Token not working? <strong>401/403</strong> = wrong token type or missing
+        “Make calls to Inference Providers” permission — recreate it as a fine-grained token and paste it
+        with no extra spaces. <strong>402</strong> later (when running a model) means the token works but
+        the account has no inference credit — pick a FREE model or add credits. “Couldn't verify” means
+        this device couldn't reach huggingface.co right now; the token is still saved.</p>
         <div class="row">
           <button id="validateTokenBtn" class="btn secondary" type="button">Test saved token</button>
           <button id="removeTokenBtn" class="btn danger-ghost" type="button">Remove token</button>

@@ -27,7 +27,15 @@ async function api(path, opts = {}) {
   });
   let data = {};
   try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (res.status === 401 && !sessionStorage.getItem("aa_reloaded")) {
+    // Stale cached page/key (e.g. preview restarted): reload once to pick
+    // up the fresh injected key instead of failing every request.
+    sessionStorage.setItem("aa_reloaded", "1");
+    location.reload();
+    return new Promise(() => {}); // never resolves; navigation takes over
+  }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  sessionStorage.removeItem("aa_reloaded");
   return data;
 }
 

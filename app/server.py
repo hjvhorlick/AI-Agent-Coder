@@ -44,6 +44,9 @@ def make_handler(service: AppService, api_key: str):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            # The served app.js embeds this launch's key — never let a
+            # browser cache it across restarts (stale key -> 401s).
+            self.send_header("Cache-Control", "no-store")
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; img-src 'self' data:; connect-src 'self'",

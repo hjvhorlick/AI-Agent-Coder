@@ -238,7 +238,11 @@ function renderModelCards() {
       return `<span class="prov ${live ? "live" : "dead"}"><span class="pdot"></span>${esc(p.provider)} · ${free ? "FREE" : fmtPrice(p.output_price) + " out"}${live ? "" : " · down"}</span>`;
     }).join("");
     const badges = [
-      m.is_free ? '<span class="badge free">FREE</span>' : '<span class="badge paid">Paid</span>',
+      m.is_free
+        ? '<span class="badge free">FREE</span>'
+        : (m.pricing_known
+          ? '<span class="badge paid">Paid</span>'
+          : '<span class="badge unknown">Offline · price unknown</span>'),
       m.supports_tools ? '<span class="badge tools">✓ Tool use (coding)</span>' : '<span class="badge chatonly">Chat only</span>',
     ].join(" ");
     card.innerHTML = `
@@ -271,11 +275,21 @@ function renderModelsMeta(data) {
     : "Offline list (built-in) — refresh when online for live prices";
   const err = $("modelsError");
   if (data.error) { err.hidden = false; err.textContent = data.error; } else err.hidden = true;
+  if (data.source === "fallback") {
+    $("freeExplainer").innerHTML = `You're seeing the built-in <strong>offline list</strong> — live prices and
+      FREE badges can't be loaded right now, so no model is marked FREE or Paid here. Connect to the internet
+      and click <strong>↻ Refresh list</strong> to load the live catalogue with real FREE models.`;
+    return;
+  }
   const freeCount = state.models.filter((m) => m.is_free).length;
-  $("freeExplainer").innerHTML = `Right now <strong>${freeCount}</strong> of ${state.models.length} models are
-    <span class="badge free">FREE</span> on at least one live provider. Free badges come and go as providers
-    run promotions — check the price before big jobs. Paid models need Hugging Face credits (free accounts
-    must buy credits, or use PRO which includes $2/month).`;
+  $("freeExplainer").innerHTML = freeCount
+    ? `Right now <strong>${freeCount}</strong> of ${state.models.length} models are
+      <span class="badge free">FREE</span> on at least one live provider. Free badges come and go as providers
+      run promotions — check the price before big jobs. Paid models need Hugging Face credits (free accounts
+      must buy credits, or use PRO which includes $2/month).`
+    : `<strong>0 models are FREE right now</strong> on the live providers — promotions change often, so
+      refresh later. The list is sorted cheapest-first after the FREE section; paid models need Hugging Face
+      credits (free accounts must buy credits, or use PRO which includes $2/month).`;
 }
 
 async function loadModels(refresh = false) {

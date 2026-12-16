@@ -135,6 +135,12 @@ class ModelInfo:
         return max(vals) if vals else None
 
     @property
+    def pricing_known(self) -> bool:
+        """False for the offline fallback list, where no prices were fetched
+        (such models must never be labelled 'paid' — we simply don't know)."""
+        return self.best_input_price is not None or self.best_output_price is not None
+
+    @property
     def approx_cost(self) -> float | None:
         """USD per 1M-token round trip at the cheapest live prices (display aid)."""
         i, o = self.best_input_price, self.best_output_price
@@ -150,6 +156,7 @@ class ModelInfo:
             "context_length": self.context_length,
             "best_input_price": self.best_input_price,
             "best_output_price": self.best_output_price,
+            "pricing_known": self.pricing_known,
             "throughput": self.best_throughput,
             "providers": [p.to_dict() for p in self.providers],
         }

@@ -11,6 +11,7 @@ from __future__ import annotations
 _FALLBACK_IDS: list[str] = [
     "Qwen/Qwen2.5-Coder-32B-Instruct",
     "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+    "openai/gpt-oss-120b",
     "deepseek-ai/DeepSeek-V3.1",
     "meta-llama/Llama-3.3-70B-Instruct",
     "moonshotai/Kimi-K2-Instruct",

@@ -221,5 +221,5 @@ class AppServer:
         self._httpd.server_close()
 
 
-def create_server(service: AppService, port: int = 0) -> AppServer:
-    return AppServer(service, port=port)
+def create_server(service: AppService, port: int = 0, host: str = "127.0.0.1") -> AppServer:
+    return AppServer(service, host=host, port=port)

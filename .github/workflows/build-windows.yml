@@ -23,13 +23,21 @@ jobs:
           python-version: "3.12"
 
       - name: Run tests (incl. Windows DPAPI storage test)
+        shell: cmd
+        run: |
+          python -m unittest discover -s tests -v > test-output.txt 2>&1
+          type test-output.txt
+          if errorlevel 1 exit /b 1
+
+      - name: Annotate failures (visible in the run summary)
+        if: failure()
         shell: pwsh
         run: |
-          python -m unittest discover -s tests -v 2>&1 | Tee-Object -FilePath test-output.txt
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content test-output.txt -Tail 30 | ForEach-Object { Write-Host "::error::test-output: $_" }
-            exit $LASTEXITCODE
-          }
+          $lines = Get-Content test-output.txt
+          $interesting = @($lines | Where-Object { $_ -match '^(FAIL|ERROR):' } | Select-Object -First 5)
+          $interesting += @($lines | Where-Object { $_ -match '^Ran \d+ tests' })
+          $interesting += @($lines | Where-Object { $_ -match '^(OK|FAILED)' } | Select-Object -Last 1)
+          foreach ($line in $interesting) { Write-Host "::error::test-output: $line" }
 
       - name: Upload test output on failure
         if: failure()

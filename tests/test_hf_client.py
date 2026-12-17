@@ -28,6 +28,14 @@ class TestModelParsing(unittest.TestCase):
     def test_paid_model_not_free(self):
         self.assertFalse(self.models["Qwen/Qwen2.5-Coder-32B-Instruct"].is_free)
 
+    def test_pricing_known_distinguishes_offline_fallback(self):
+        from app.core.hf_client import ModelInfo
+        offline = ModelInfo(id="org/model")  # no providers fetched
+        self.assertFalse(offline.pricing_known)
+        self.assertFalse(offline.is_free)
+        self.assertTrue(self.models["Qwen/Qwen2.5-Coder-32B-Instruct"].pricing_known)
+        self.assertIn("pricing_known", offline.to_dict())
+
     def test_supports_tools(self):
         self.assertTrue(self.models["Qwen/Qwen2.5-Coder-32B-Instruct"].supports_tools)
         self.assertFalse(self.models["some/chat-model"].supports_tools)

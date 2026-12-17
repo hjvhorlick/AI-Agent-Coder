@@ -44,6 +44,9 @@ def make_handler(service: AppService, api_key: str):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
+            # The served app.js embeds this launch's key — never let a
+            # browser cache it across restarts (stale key -> 401s).
+            self.send_header("Cache-Control", "no-store")
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; img-src 'self' data:; connect-src 'self'",
@@ -112,6 +115,18 @@ def make_handler(service: AppService, api_key: str):
                     return self._json(200, service.list_models(refresh=query.get("refresh") == "1"))
                 except Exception as exc:
                     return self._error(502, str(exc))
+            if path == "/api/project/tree":
+                try:
+                    return self._json(200, service.project_tree())
+                except ServiceError as exc:
+                    return self._error(400, str(exc))
+            if path == "/api/project/file":
+                try:
+                    return self._json(200, service.read_project_file(query.get("path") or ""))
+                except ServiceError as exc:
+                    return self._error(400, str(exc))
+            if path == "/api/preview/status":
+                return self._json(200, service.preview_status())
             if path == "/api/poll":
                 try:
                     since = int(query.get("activity_since") or 0)
@@ -136,6 +151,12 @@ def make_handler(service: AppService, api_key: str):
                     return self._json(200, service.remove_token())
                 if path == "/api/token/validate":
                     return self._json(200, service.validate_saved_token())
+                if path == "/api/openrouter-token":
+                    return self._json(200, service.save_openrouter_token(str(body.get("token") or "")))
+                if path == "/api/openrouter-token/remove":
+                    return self._json(200, service.remove_openrouter_token())
+                if path == "/api/openrouter-token/validate":
+                    return self._json(200, service.validate_saved_openrouter_token())
                 if path == "/api/model":
                     return self._json(200, service.select_model(str(body.get("model") or "")))
                 if path == "/api/project":
@@ -150,6 +171,10 @@ def make_handler(service: AppService, api_key: str):
                         str(body.get("prompt") or ""), body.get("agent")))
                 if path == "/api/task/stop":
                     return self._json(200, service.stop_task())
+                if path == "/api/preview/start":
+                    return self._json(200, service.preview_start())
+                if path == "/api/preview/stop":
+                    return self._json(200, service.preview_stop())
                 if path == "/api/settings":
                     return self._json(200, service.update_settings(body))
                 if path == "/api/test":
@@ -221,5 +246,5 @@ class AppServer:
         self._httpd.server_close()
 
 
-def create_server(service: AppService, port: int = 0) -> AppServer:
-    return AppServer(service, port=port)
+def create_server(service: AppService, port: int = 0, host: str = "127.0.0.1") -> AppServer:
+    return AppServer(service, host=host, port=port)

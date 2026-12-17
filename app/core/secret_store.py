@@ -30,11 +30,16 @@ else:  # keep the name defined for type checkers on other platforms
     _DataBlob = None  # type: ignore[assignment]
 
 
+DEFAULT_KEY = "hf-token"
+OPENROUTER_KEY = "openrouter"
+
+
 class SecretStore(Protocol):
-    def get(self) -> str | None: ...
-    def set(self, value: str) -> None: ...
-    def delete(self) -> None: ...
-    def has(self) -> bool: ...
+    """Named secret slots (default: the Hugging Face token)."""
+    def get(self, key: str = DEFAULT_KEY) -> str | None: ...
+    def set(self, value: str, key: str = DEFAULT_KEY) -> None: ...
+    def delete(self, key: str = DEFAULT_KEY) -> None: ...
+    def has(self, key: str = DEFAULT_KEY) -> bool: ...
     @property
     def description(self) -> str: ...
 
@@ -43,19 +48,19 @@ class MemorySecretStore:
     """For tests and ephemeral sessions."""
 
     def __init__(self):
-        self._value: str | None = None
+        self._values: dict[str, str] = {}
 
-    def get(self):
-        return self._value
+    def get(self, key: str = DEFAULT_KEY):
+        return self._values.get(key)
 
-    def set(self, value: str) -> None:
-        self._value = value
+    def set(self, value: str, key: str = DEFAULT_KEY) -> None:
+        self._values[key] = value
 
-    def delete(self) -> None:
-        self._value = None
+    def delete(self, key: str = DEFAULT_KEY) -> None:
+        self._values.pop(key, None)
 
-    def has(self) -> bool:
-        return self._value is not None
+    def has(self, key: str = DEFAULT_KEY) -> bool:
+        return key in self._values
 
     @property
     def description(self) -> str:
@@ -66,7 +71,7 @@ class DpapiSecretStore:  # pragma: no cover - Windows only
     """Encrypts the token with Windows DPAPI (per-user)."""
 
     def __init__(self, path: Path):
-        self._path = Path(path)
+        self._path = Path(path)  # default slot file (hf-token.dpapi)
         self._crypt32 = ctypes.windll.crypt32  # type: ignore[attr-defined]
         self._kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         # Explicit signatures matter: without them ctypes passes the
@@ -122,34 +127,41 @@ class DpapiSecretStore:  # pragma: no cover - Windows only
         finally:
             self._kernel32.LocalFree(blob_out.pbData)
 
-    def get(self) -> str | None:
-        if not self._path.exists():
+    def _path_for(self, key: str) -> Path:
+        if key == DEFAULT_KEY:
+            return self._path
+        safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in key)
+        return self._path.parent / f"{safe}.dpapi"
+
+    def get(self, key: str = DEFAULT_KEY) -> str | None:
+        path = self._path_for(key)
+        if not path.exists():
             return None
-        raw = base64.b64decode(self._path.read_bytes())
+        raw = base64.b64decode(path.read_bytes())
         return self._unprotect(raw).decode("utf-8")
 
-    def set(self, value: str) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+    def set(self, value: str, key: str = DEFAULT_KEY) -> None:
+        path = self._path_for(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
         blob = base64.b64encode(self._protect(value.encode("utf-8")))
-        tmp = self._path.with_suffix(".tmp")
+        tmp = path.with_suffix(".tmp")
         tmp.write_bytes(blob)
-        os.replace(tmp, self._path)
+        os.replace(tmp, path)
 
-    def delete(self) -> None:
+    def delete(self, key: str = DEFAULT_KEY) -> None:
         try:
-            self._path.unlink()
+            self._path_for(key).unlink()
         except FileNotFoundError:
             pass
 
-    def has(self) -> bool:
-        return self._path.exists()
+    def has(self, key: str = DEFAULT_KEY) -> bool:
+        return self._path_for(key).exists()
 
 
 class KeyringSecretStore:
     """OS keychain via the optional keyring package."""
 
     SERVICE = "ai-coding-assistant"
-    USERNAME = "hf-token"
 
     def __init__(self):
         import keyring  # lazy: optional dependency
@@ -159,20 +171,20 @@ class KeyringSecretStore:
     def description(self) -> str:
         return "your operating system's credential store"
 
-    def get(self):
-        return self._keyring.get_password(self.SERVICE, self.USERNAME)
+    def get(self, key: str = DEFAULT_KEY):
+        return self._keyring.get_password(self.SERVICE, key)
 
-    def set(self, value: str) -> None:
-        self._keyring.set_password(self.SERVICE, self.USERNAME, value)
+    def set(self, value: str, key: str = DEFAULT_KEY) -> None:
+        self._keyring.set_password(self.SERVICE, key, value)
 
-    def delete(self) -> None:
+    def delete(self, key: str = DEFAULT_KEY) -> None:
         try:
-            self._keyring.delete_password(self.SERVICE, self.USERNAME)
+            self._keyring.delete_password(self.SERVICE, key)
         except Exception:
             pass
 
-    def has(self) -> bool:
-        return self.get() is not None
+    def has(self, key: str = DEFAULT_KEY) -> bool:
+        return self.get(key) is not None
 
 
 class PlainFileSecretStore:
@@ -185,29 +197,37 @@ class PlainFileSecretStore:
     def description(self) -> str:
         return "development fallback file (NOT encrypted — use Windows DPAPI on Windows)"
 
-    def get(self):
-        if not self._path.exists():
-            return None
-        return self._path.read_text(encoding="utf-8").strip() or None
+    def _path_for(self, key: str) -> Path:
+        if key == DEFAULT_KEY:
+            return self._path
+        safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in key)
+        return self._path.parent / f"{safe}.txt"
 
-    def set(self, value: str) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self._path.with_suffix(".tmp")
+    def get(self, key: str = DEFAULT_KEY):
+        path = self._path_for(key)
+        if not path.exists():
+            return None
+        return path.read_text(encoding="utf-8").strip() or None
+
+    def set(self, value: str, key: str = DEFAULT_KEY) -> None:
+        path = self._path_for(key)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
         tmp.write_text(value, encoding="utf-8")
         try:
             os.chmod(tmp, 0o600)
         except OSError:
             pass
-        os.replace(tmp, self._path)
+        os.replace(tmp, path)
 
-    def delete(self) -> None:
+    def delete(self, key: str = DEFAULT_KEY) -> None:
         try:
-            self._path.unlink()
+            self._path_for(key).unlink()
         except FileNotFoundError:
             pass
 
-    def has(self) -> bool:
-        return self._path.exists()
+    def has(self, key: str = DEFAULT_KEY) -> bool:
+        return self._path_for(key).exists()
 
 
 def default_store(data_dir: Path, platform: str | None = None) -> SecretStore:

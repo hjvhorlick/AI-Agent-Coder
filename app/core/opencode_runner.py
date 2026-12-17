@@ -233,8 +233,9 @@ class OpenCodeRunner:
             pass
         os.replace(tmp, path)
 
-    def ensure_auth(self, info: OpenCodeInfo, token: str) -> list[str]:
-        """Merge the HF credential into OpenCode's auth.json. Returns warnings."""
+    def ensure_auth(self, info: OpenCodeInfo, token: str,
+                    provider: str = HF_PROVIDER_ID) -> list[str]:
+        """Merge a provider credential into OpenCode's auth.json. Returns warnings."""
         if not token:
             return []
         path = Path(info.data_dir) / "auth.json"
@@ -242,16 +243,16 @@ class OpenCodeRunner:
         if data is None:
             return [f"OpenCode's {path.name} uses a format we can't safely edit; "
                     "the token is still passed to OpenCode via its environment."]
-        data[HF_PROVIDER_ID] = {"type": "api", "key": token}
+        data[provider] = {"type": "api", "key": token}
         self._save_json(path, data)
         return []
 
-    def remove_auth(self, info: OpenCodeInfo) -> None:
+    def remove_auth(self, info: OpenCodeInfo, provider: str = HF_PROVIDER_ID) -> None:
         path = Path(info.data_dir) / "auth.json"
         data = self._load_json(path)
-        if data is None or HF_PROVIDER_ID not in data:
+        if data is None or provider not in data:
             return
-        del data[HF_PROVIDER_ID]
+        del data[provider]
         if data:
             self._save_json(path, data)
         else:
@@ -302,7 +303,11 @@ class OpenCodeRunner:
         if info.supports("--standalone"):
             args.append("--standalone")
         if model_id and info.supports("--model"):
-            args += ["--model", f"{HF_PROVIDER_ID}/{model_id}"]
+            # Accept a bare HF model id ("org/model") or a full OpenCode
+            # spec ("huggingface/org/model", "opencode/big-pickle").
+            known = (f"{HF_PROVIDER_ID}/", "opencode/", "openrouter/")
+            spec = model_id if model_id.startswith(known) else f"{HF_PROVIDER_ID}/{model_id}"
+            args += ["--model", spec]
         if agent and info.supports("--agent"):
             args += ["--agent", agent]
         if info.supports("--format"):
@@ -317,7 +322,8 @@ class OpenCodeRunner:
     def start(self, info: OpenCodeInfo, project_dir: str, prompt: str, *,
               model_id: str = "", agent: str = "build", session_id: str = "",
               token: str = "", auto_approve: bool = True,
-              extra_env: dict | None = None) -> "RunHandle":
+              extra_env: dict | None = None,
+              extra_secrets: list[str] | None = None) -> "RunHandle":
         cmd = self.build_command(info, prompt, model_id, agent, session_id, auto_approve)
         cmd = wrap_windows_cmd(cmd[0], cmd[1:])
         env = dict(os.environ)
@@ -334,7 +340,8 @@ class OpenCodeRunner:
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             universal_newlines=True, encoding="utf-8", errors="replace", **kwargs,
         )
-        return RunHandle(proc, secrets=[token] if token else [])
+        secrets = ([token] if token else []) + list(extra_secrets or [])
+        return RunHandle(proc, secrets=secrets)
 
 
 # ---------------------------------------------------------------------------

@@ -19,6 +19,16 @@ class TestSecretStores(unittest.TestCase):
         store.delete()
         self.assertIsNone(store.get())
 
+    def test_named_slots_are_independent(self):
+        store = MemorySecretStore()
+        store.set("hf_one")
+        store.set("or_two", key="openrouter")
+        self.assertEqual(store.get(), "hf_one")
+        self.assertEqual(store.get("openrouter"), "or_two")
+        store.delete("openrouter")
+        self.assertIsNone(store.get("openrouter"))
+        self.assertEqual(store.get(), "hf_one")
+
     def test_plain_file_roundtrip_and_perms(self):
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "hf-token.txt"

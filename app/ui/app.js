@@ -1,9 +1,9 @@
 "use strict";
-/* AI Coding Assistant — frontend. Plain JS, talks to the loopback API. */
+/* AI Coding Assistant — workspace frontend. Plain JS, loopback API only. */
 
 const $ = (id) => document.getElementById(id);
 const API_KEY = (() => {
-  if (window.__AA_KEY__) return window.__AA_KEY__;  // injected by the server into app.js
+  if (window.__AA_KEY__) return window.__AA_KEY__;
   const fromHash = new URLSearchParams(location.hash.replace(/^#/, "")).get("k");
   if (fromHash) sessionStorage.setItem("aa_key", fromHash);
   return fromHash || sessionStorage.getItem("aa_key") || "";
@@ -11,12 +11,15 @@ const API_KEY = (() => {
 
 let state = {
   status: null,
-  models: [],            // raw model dicts from the API (already ranked)
+  models: [],
   selectedModel: "",
   activitySeq: 0,
   msgSeq: 0,
   running: false,
+  wasRunning: false,
   compareBusy: false,
+  currentFile: "",
+  previewState: "idle",
 };
 
 async function api(path, opts = {}) {
@@ -27,7 +30,13 @@ async function api(path, opts = {}) {
   });
   let data = {};
   try { data = await res.json(); } catch (_) { /* empty body */ }
+  if (res.status === 401 && !sessionStorage.getItem("aa_reloaded")) {
+    sessionStorage.setItem("aa_reloaded", "1");
+    location.reload();
+    return new Promise(() => {});
+  }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  sessionStorage.removeItem("aa_reloaded");
   return data;
 }
 
@@ -65,10 +74,10 @@ function fmtTime(ts) {
   return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/* Tiny safe markdown subset for assistant replies (input is HTML-escaped first). */
+/* Tiny safe markdown subset for assistant replies (input HTML-escaped first). */
 function renderMd(raw) {
   let html = esc(raw);
-  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, _lang, code) => `<pre><code>${code}</code></pre>`);
+  html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, _l, code) => `<pre><code>${code}</code></pre>`);
   html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   html = html.replace(/^#{1,4}\s+(.*)$/gm, "<h4>$1</h4>");
@@ -88,83 +97,176 @@ function renderMd(raw) {
   return `<div class="md">${out}</div>`;
 }
 
-/* ---------------- navigation ---------------- */
-function showView(name) {
-  document.querySelectorAll(".nav-btn").forEach((b) =>
-    b.classList.toggle("active", b.dataset.view === name));
-  document.querySelectorAll(".view").forEach((v) => { v.hidden = v.id !== "view-" + name; });
+/* ---------------- drawer (Models / Compare / Settings) ---------------- */
+function openDrawer(tab) {
+  $("drawer").classList.add("open");
+  $("drawerBackdrop").hidden = false;
+  document.querySelectorAll("[data-drawer-tab]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.drawerTab === tab));
+  document.querySelectorAll(".drawer-view").forEach((v) => { v.hidden = v.id !== "view-" + tab; });
 }
-document.querySelectorAll(".nav-btn").forEach((b) =>
-  b.addEventListener("click", () => showView(b.dataset.view)));
-document.querySelectorAll("[data-goto]").forEach((b) =>
-  b.addEventListener("click", () => showView(b.dataset.goto)));
+function closeDrawer() {
+  $("drawer").classList.remove("open");
+  $("drawerBackdrop").hidden = true;
+}
+document.querySelectorAll("[data-open-drawer]").forEach((b) =>
+  b.addEventListener("click", () => openDrawer(b.dataset.openDrawer)));
+document.querySelectorAll("[data-drawer-tab]").forEach((b) =>
+  b.addEventListener("click", () => openDrawer(b.dataset.drawerTab)));
+$("drawerClose").addEventListener("click", closeDrawer);
+$("drawerBackdrop").addEventListener("click", closeDrawer);
+
+/* ---------------- center tabs: Code / Preview ---------------- */
+function switchTab(name) {
+  $("codePane").hidden = name !== "code";
+  $("previewPane").hidden = name !== "preview";
+  $("tabCodeBtn").classList.toggle("active", name === "code");
+  $("tabPreviewBtn").classList.toggle("active", name === "preview");
+}
+$("tabCodeBtn").addEventListener("click", () => switchTab("code"));
+$("tabPreviewBtn").addEventListener("click", () => switchTab("preview"));
+
+/* ---------------- collapsible + resizable panels ---------------- */
+const ws = $("workspace");
+let leftW = 240, rightW = 360;
+function applyWidths() {
+  ws.style.setProperty("--leftw", leftW + "px");
+  ws.style.setProperty("--rightw", rightW + "px");
+}
+function togglePanel(which) {
+  if (which === "left") {
+    const hidden = leftW === 0;
+    leftW = hidden ? 240 : 0;
+    $("filesPanel").style.display = hidden ? "" : "none";
+    $("handleLeft").style.display = hidden ? "" : "none";
+  } else {
+    const hidden = rightW === 0;
+    rightW = hidden ? 360 : 0;
+    $("chatPanel").style.display = hidden ? "" : "none";
+    $("handleRight").style.display = hidden ? "" : "none";
+  }
+  applyWidths();
+}
+$("toggleFilesBtn").addEventListener("click", () => togglePanel("left"));
+$("toggleChatBtn").addEventListener("click", () => togglePanel("right"));
+
+function initResize(handleId, side) {
+  const handle = $(handleId);
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const rect = ws.getBoundingClientRect();
+      if (side === "left") {
+        leftW = Math.min(420, Math.max(170, ev.clientX - rect.left));
+      } else {
+        rightW = Math.min(560, Math.max(280, rect.right - ev.clientX));
+      }
+      applyWidths();
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+  });
+}
+initResize("handleLeft", "left");
+initResize("handleRight", "right");
+applyWidths();
+
+/* Activity strip collapse */
+let activityOpen = true;
+$("activityToggle").addEventListener("click", (e) => {
+  if (e.target.id === "clearActivityBtn") return;
+  activityOpen = !activityOpen;
+  $("activityList").style.display = activityOpen ? "" : "none";
+  $("activityChevron").textContent = activityOpen ? "▾" : "▸";
+});
+$("clearActivityBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  $("activityList").innerHTML = '<p class="muted small">Cleared.</p>';
+});
 
 /* ---------------- status ---------------- */
-function setDot(el, cls) { el.className = "dot" + (cls ? " " + cls : ""); }
+function setDot(el, cls) { if (el) el.className = "dot" + (cls ? " " + cls : ""); }
 
 function renderStatus(st) {
   state.status = st;
-  const ob = st.onboarding;
-  setDot($("dotToken"), st.has_token ? "ok" : "bad");
-  $("sideToken").textContent = st.has_token ? "Hugging Face token saved" : "No token saved — add in Settings";
+  const s = st.settings;
   setDot($("dotToken2"), st.has_token ? "ok" : "bad");
   $("tokenStatus").textContent = st.has_token
-    ? `Token saved securely (${st.token_storage}).`
-    : "No token saved.";
-
+    ? `Token saved securely (${st.token_storage}).` : "No HF token saved.";
+  if ($("dotOrToken")) {
+    setDot($("dotOrToken"), st.has_openrouter_token ? "ok" : "");
+    $("orTokenStatus").textContent = st.has_openrouter_token
+      ? "OpenRouter key saved — its FREE models are unlocked."
+      : "No OpenRouter key saved (only needed for OpenRouter :free models).";
+  }
   const oc = st.opencode;
-  if (oc.pending) { setDot($("dotOpenCode"), "warn"); $("sideOpenCode").textContent = "OpenCode: checking…"; }
-  else if (oc.found) { setDot($("dotOpenCode"), "ok"); $("sideOpenCode").textContent = `OpenCode ${oc.version || ""}`.trim(); }
-  else { setDot($("dotOpenCode"), "bad"); $("sideOpenCode").textContent = "OpenCode not found"; }
+  setDot($("dotOpenCode"), oc.pending ? "warn" : oc.found ? "ok" : "bad");
+  $("sideOpenCode").textContent = oc.pending ? "OpenCode: checking…"
+    : oc.found ? `OpenCode ${oc.version || ""}`.trim() : "OpenCode not found";
   setDot($("dotOpenCode2"), oc.pending ? "warn" : oc.found ? "ok" : "bad");
   $("opencodeStatus").textContent = oc.pending ? "Checking for OpenCode…"
     : oc.found ? `OpenCode ${oc.version} found at ${oc.path}` : "OpenCode not found on this computer.";
-  $("installOpenCodeBtn").disabled = st.opencode_installing;
-  $("installOpenCodeBtn").textContent = st.opencode_installing ? "Installing OpenCode…" : "Install OpenCode via npm";
-  $("opencodeHint").textContent = st.opencode_installing
-    ? "Watch the Activity panel in Chat for progress." : "";
-  if (document.activeElement !== $("opencodePathInput")) {
-    $("opencodePathInput").value = st.settings.opencode_path || "";
+  if ($("installOpenCodeBtn")) {
+    $("installOpenCodeBtn").disabled = st.opencode_installing;
+    $("installOpenCodeBtn").textContent = st.opencode_installing ? "Installing OpenCode…" : "Install OpenCode via npm";
   }
-
+  $("opencodeHint").textContent = st.opencode_installing ? "Watch Activity below for progress." : "";
+  if (document.activeElement !== $("opencodePathInput")) {
+    $("opencodePathInput").value = s.opencode_path || "";
+  }
   const mm = st.models_meta;
   if (mm) {
     setDot($("dotModels"), "ok");
     $("sideModels").textContent = `${mm.count} models (${mm.free_count} FREE)`;
   }
-
-  // onboarding
-  const allDone = ob.token && ob.model && ob.project;
-  $("onboarding").hidden = allDone;
-  $("stepToken").classList.toggle("done", ob.token);
-  $("stepModel").classList.toggle("done", ob.model);
-  $("stepProject").classList.toggle("done", ob.project);
-
-  const s = st.settings;
   if (document.activeElement !== $("projectPath")) $("projectPath").value = s.project_dir || "";
   if (document.activeElement !== $("modelSelect")) $("modelSelect").value = s.hf_model || "";
   if (document.activeElement !== $("agentSelect")) $("agentSelect").value = s.agent || "build";
   if (document.activeElement !== $("billToInput")) $("billToInput").value = s.bill_to_org || "";
   if (document.activeElement !== $("autoApproveInput")) $("autoApproveInput").checked = !!s.auto_approve;
   state.selectedModel = s.hf_model || "";
+
+  // Slim setup chip instead of a big onboarding card.
+  const chip = $("setupChip");
+  if (!s.project_dir) {
+    chip.hidden = false; chip.textContent = "📁 Choose a project folder";
+  } else if (!oc.found && !oc.pending) {
+    chip.hidden = false; chip.textContent = "⚠ Install OpenCode";
+  } else {
+    chip.hidden = true;
+  }
   updateComposerHint();
 }
+$("setupChip").addEventListener("click", () => {
+  const st = state.status;
+  if (st && !st.settings.project_dir) pickProject();
+  else openDrawer("settings");
+});
 
 function updateComposerHint() {
   const st = state.status;
   if (!st) return;
   const s = st.settings;
   const bits = [];
-  bits.push(s.hf_model ? `Model: ${s.hf_model}` : "No model chosen");
-  bits.push(s.project_dir ? `Project: ${s.project_dir.split(/[\\/]/).pop()}` : "No project chosen");
-  if (!st.has_token) bits.push("Add your token in Settings");
+  if (s.hf_model === "auto/free") bits.push("🤖 Auto FREE — app picks an available free model each task");
+  else bits.push(s.hf_model ? `Model: ${s.hf_model.split("/").slice(1).join("/") || s.hf_model}` : "Auto (FREE)");
+  bits.push(s.project_dir ? s.project_dir.split(/[\\/]/).pop() : "No project chosen");
+  const isHfModel = !s.hf_model || s.hf_model.startsWith("huggingface/");
+  const isOrModel = (s.hf_model || "").startsWith("openrouter/");
+  if (!st.has_token && isHfModel) bits.push("HF token in ⚙");
+  if (!st.has_openrouter_token && isOrModel) bits.push("OpenRouter key in ⚙");
   if (!st.opencode.found && !st.opencode.pending) bits.push("OpenCode not installed");
   $("composerHint").textContent = bits.join(" · ");
 }
 
 async function refreshStatus() {
   try { renderStatus(await api("/api/status")); }
-  catch (e) { setDot($("dotToken"), "warn"); }
+  catch (e) { setDot($("dotToken2"), "warn"); }
 }
 
 /* ---------------- models ---------------- */
@@ -178,29 +280,35 @@ function populateModelSelects() {
   const sel = $("modelSelect");
   const current = state.selectedModel || sel.value;
   sel.innerHTML = "";
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "auto/free";
+  autoOpt.textContent = "🤖 Auto (FREE) — app picks an available free model";
+  sel.appendChild(autoOpt);
   for (const m of state.models) {
     const o = document.createElement("option");
-    o.value = m.id; o.textContent = modelOptionLabel(m);
+    o.value = m.opencode_spec || m.id; o.textContent = modelOptionLabel(m);
     sel.appendChild(o);
   }
-  if (current) sel.value = current;
+  sel.value = current && [...sel.options].some((o) => o.value === current) ? current : "auto/free";
 
+  // Compare/Test calls provider APIs directly (HF + OpenRouter).
+  const direct = state.models.filter((m) => (m.provider || "huggingface") !== "opencode");
   const picker = $("comparePicker");
   const chosen = new Set([...picker.selectedOptions].map((o) => o.value));
   picker.innerHTML = "";
-  for (const m of state.models) {
+  for (const m of direct) {
     const o = document.createElement("option");
-    o.value = m.id; o.textContent = modelOptionLabel(m);
-    if (chosen.has(m.id)) o.selected = true;
+    o.value = m.opencode_spec || m.id; o.textContent = modelOptionLabel(m);
+    if (chosen.has(o.value)) o.selected = true;
     picker.appendChild(o);
   }
-  if (!chosen.size && state.models.length) {
-    // default: current model + first FREE coding-ready alternative
-    const first = state.models.find((m) => m.id === (state.selectedModel || "")) || state.models[0];
-    const alt = state.models.find((m) => m.id !== first.id && m.is_free && m.supports_tools)
-      || state.models.find((m) => m.id !== first.id);
+  if (!chosen.size && direct.length) {
+    const curSpec = state.selectedModel || "";
+    const first = direct.find((m) => m.opencode_spec === curSpec) || direct[0];
+    const alt = direct.find((m) => m.opencode_spec !== first.opencode_spec && m.is_free && m.supports_tools)
+      || direct.find((m) => m.opencode_spec !== first.opencode_spec);
     [first, alt].filter(Boolean).forEach((m) => {
-      const o = picker.querySelector(`option[value="${CSS.escape(m.id)}"]`);
+      const o = picker.querySelector(`option[value="${CSS.escape(m.opencode_spec || m.id)}"]`);
       if (o) o.selected = true;
     });
   }
@@ -237,8 +345,12 @@ function renderModelCards() {
       const free = p.is_free || (p.input_price === 0 && p.output_price === 0);
       return `<span class="prov ${live ? "live" : "dead"}"><span class="pdot"></span>${esc(p.provider)} · ${free ? "FREE" : fmtPrice(p.output_price) + " out"}${live ? "" : " · down"}</span>`;
     }).join("");
+    const spec = m.opencode_spec || m.id;
     const badges = [
-      m.is_free ? '<span class="badge free">FREE</span>' : '<span class="badge paid">Paid</span>',
+      m.is_free
+        ? '<span class="badge free">FREE</span>'
+        : (m.pricing_known ? '<span class="badge paid">Paid</span>'
+                           : '<span class="badge unknown">Offline · price unknown</span>'),
       m.supports_tools ? '<span class="badge tools">✓ Tool use (coding)</span>' : '<span class="badge chatonly">Chat only</span>',
     ].join(" ");
     card.innerHTML = `
@@ -247,10 +359,11 @@ function renderModelCards() {
       <div class="mc-meta">${m.context_length ? `<span class="prov">Context ${fmtCtx(m.context_length)}</span>` : ""}
         ${m.throughput ? `<span class="prov">${Math.round(m.throughput)} tok/s</span>` : ""}</div>
       <div class="providers">${providers}</div>
+      ${m.note ? `<div class="mc-price">${esc(m.note)}</div>` : ""}
       <div class="mc-actions">
-        <button class="btn ${state.selectedModel === m.id ? "secondary" : "primary"}" data-use="${esc(m.id)}">
-          ${state.selectedModel === m.id ? "✓ Selected" : "Use this model"}</button>
-        <button class="btn secondary" data-test="${esc(m.id)}">Test</button>
+        <button class="btn ${state.selectedModel === spec ? "secondary" : "primary"} small" data-use="${esc(spec)}">
+          ${state.selectedModel === spec ? "✓ Selected" : "Use this model"}</button>
+        ${(m.provider || "huggingface") !== "opencode" ? `<button class="btn secondary small" data-test="${esc(spec)}">Test</button>` : ""}
       </div>`;
     frag.appendChild(card);
   }
@@ -258,10 +371,7 @@ function renderModelCards() {
   wrap.querySelectorAll("[data-use]").forEach((b) =>
     b.addEventListener("click", () => selectModel(b.dataset.use)));
   wrap.querySelectorAll("[data-test]").forEach((b) =>
-    b.addEventListener("click", () => {
-      preselectCompare([b.dataset.test]);
-      showView("compare");
-    }));
+    b.addEventListener("click", () => { preselectCompare([b.dataset.test]); openDrawer("compare"); }));
 }
 
 function renderModelsMeta(data) {
@@ -271,11 +381,16 @@ function renderModelsMeta(data) {
     : "Offline list (built-in) — refresh when online for live prices";
   const err = $("modelsError");
   if (data.error) { err.hidden = false; err.textContent = data.error; } else err.hidden = true;
+  if (data.source === "fallback") {
+    $("freeExplainer").innerHTML = `You're seeing the built-in <strong>offline list</strong> — live prices and
+      FREE badges can't be loaded right now. Connect to the internet and click <strong>↻ Refresh list</strong>
+      to load the live catalogue with real FREE models. (Built-in <code>opencode/…</code> FREE models work regardless.)`;
+    return;
+  }
   const freeCount = state.models.filter((m) => m.is_free).length;
-  $("freeExplainer").innerHTML = `Right now <strong>${freeCount}</strong> of ${state.models.length} models are
-    <span class="badge free">FREE</span> on at least one live provider. Free badges come and go as providers
-    run promotions — check the price before big jobs. Paid models need Hugging Face credits (free accounts
-    must buy credits, or use PRO which includes $2/month).`;
+  $("freeExplainer").innerHTML = freeCount
+    ? `<strong>${freeCount} FREE</strong> models right now. In <strong>Auto mode</strong> the app picks one for you per task — no need to browse this list unless you want a specific model.`
+    : `<strong>0 models are FREE on Hugging Face right now</strong> — but OpenCode built-in FREE models are still available (top of this list, no key needed).`;
 }
 
 async function loadModels(refresh = false) {
@@ -302,7 +417,7 @@ async function selectModel(id) {
     $("modelSelect").value = id;
     renderModelCards();
     await refreshStatus();
-    toast(`Model set to ${id} — applies to your next message, no restart needed.`, "ok");
+    toast(id === "auto/free" ? "Auto (FREE) mode on — the app picks a free model per task." : `Model set to ${id}.`, "ok");
   } catch (e) { toast(e.message, "error"); }
 }
 
@@ -312,29 +427,189 @@ $("refreshModelsBtn2").addEventListener("click", () => loadModels(true));
 $("modelSearch").addEventListener("input", renderModelCards);
 $("modelFilter").addEventListener("change", renderModelCards);
 
-/* ---------------- project ---------------- */
+/* ---------------- project + file explorer ---------------- */
 async function pickProject() {
   try {
     const data = await api("/api/project/pick", { method: "POST", body: {} });
     if (data.ok) {
-      toast(`Project folder: ${data.project_dir}`, "ok");
+      toast(`Project: ${data.project_dir}`, "ok");
       await refreshStatus();
+      await loadTree();
     }
   } catch (e) { toast(e.message, "error"); }
 }
 $("browseProjectBtn").addEventListener("click", pickProject);
-$("onboardBrowseBtn").addEventListener("click", pickProject);
 $("projectPath").addEventListener("change", async (e) => {
   const value = e.target.value.trim();
   if (!value) return;
   try {
     const data = await api("/api/project", { method: "POST", body: { path: value } });
-    toast(`Project folder: ${data.project_dir}`, "ok");
+    toast(`Project: ${data.project_dir}`, "ok");
     await refreshStatus();
+    await loadTree();
   } catch (err) {
     toast(err.message, "error");
     await refreshStatus();
   }
+});
+
+function renderTree(nodes, parentEl) {
+  const ul = document.createElement("ul");
+  ul.className = "tree-list";
+  for (const node of nodes) {
+    const li = document.createElement("li");
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "tree-row";
+    if (node.type === "dir") {
+      row.innerHTML = `<span class="tree-arrow">▾</span><span class="tree-icon">📁</span><span>${esc(node.name)}</span>`;
+      row.addEventListener("click", () => {
+        const open = li.classList.toggle("closed");
+        row.querySelector(".tree-arrow").textContent = open ? "▸" : "▾";
+      });
+    } else {
+      row.innerHTML = `<span class="tree-arrow"></span><span class="tree-icon">${fileIcon(node.name)}</span><span>${esc(node.name)}</span>`;
+      row.addEventListener("click", () => openFile(node.path, row));
+    }
+    li.appendChild(row);
+    if (node.type === "dir" && node.children) {
+      const childWrap = document.createElement("div");
+      childWrap.className = "tree-children";
+      childWrap.appendChild(renderTree(node.children, childWrap));
+      li.appendChild(childWrap);
+      li.classList.add("dir");
+    }
+    ul.appendChild(li);
+  }
+  return ul;
+}
+function fileIcon(name) {
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  if (name === "index.html" || ext === "html") return "🌐";
+  if (["js", "ts", "jsx", "tsx"].includes(ext)) return "📜";
+  if (["py"].includes(ext)) return "🐍";
+  if (["css", "scss"].includes(ext)) return "🎨";
+  if (["json"].includes(ext)) return "🧾";
+  if (["md"].includes(ext)) return "📝";
+  if (["png", "jpg", "jpeg", "svg", "gif", "webp"].includes(ext)) return "🖼️";
+  return "📄";
+}
+
+async function loadTree() {
+  const el = $("fileTree");
+  const st = state.status;
+  if (!st || !st.settings.project_dir) {
+    el.innerHTML = '<p class="muted small pad">Choose a project folder to see its files here.</p>';
+    return;
+  }
+  try {
+    const tree = await api("/api/project/tree");
+    el.innerHTML = "";
+    el.appendChild(renderTree(tree.children || [], el));
+  } catch (e) {
+    el.innerHTML = `<p class="muted small pad">${esc(e.message)}</p>`;
+  }
+}
+$("refreshTreeBtn").addEventListener("click", loadTree);
+
+async function openFile(path, rowEl) {
+  document.querySelectorAll(".tree-row.selected").forEach((r) => r.classList.remove("selected"));
+  if (rowEl) rowEl.classList.add("selected");
+  try {
+    const data = await api("/api/project/file?path=" + encodeURIComponent(path));
+    state.currentFile = data.path;
+    $("codeTitle").textContent = data.path;
+    const lines = data.content.split("\n").slice(0, 3000);
+    const view = $("codeContent");
+    view.innerHTML = lines.map((line, i) =>
+      `<div class="code-line"><span class="ln">${i + 1}</span><span class="lc">${esc(line) || " "}</span></div>`
+    ).join("");
+    view.hidden = false;
+    $("codePlaceholder").hidden = true;
+    switchTab("code");
+  } catch (e) {
+    toast(e.message, "error");
+  }
+}
+
+/* ---------------- preview ---------------- */
+function rewritePreviewUrl(url) {
+  try {
+    const u = new URL(url);
+    // Sandbox preview proxy: {port}-{id}.e2b.app — retarget the port there.
+    const m = location.hostname.match(/^(\d+)-(.+)$/);
+    if (m && location.hostname.includes("e2b.app") && u.port) {
+      u.hostname = `${u.port}-${m[2]}`;
+      u.protocol = location.protocol;
+    }
+    return u.toString();
+  } catch (_) { return url; }
+}
+
+function renderPreview(st) {
+  state.previewState = st.state;
+  const running = st.state === "running" && st.url;
+  setDot($("previewDot"), running ? "ok" : st.state === "error" ? "bad" : st.state === "starting" ? "warn" : "");
+  $("previewDot").hidden = !(running || st.state === "starting" || st.state === "error");
+  const label = { idle: "Not running", starting: "Starting…", running: `Running (${st.mode})`, error: "Failed to start", stopped: "Stopped" }[st.state] || st.state;
+  $("previewState").textContent = st.error && st.state === "error" ? st.error : label;
+  $("startStopPreviewBtn").textContent = running || st.state === "starting" ? "■ Stop preview" : "▶ Start preview";
+  $("topPreviewBtn").textContent = running ? "■ Preview" : "▶ Preview";
+  const frame = $("previewFrame");
+  if (running) {
+    const src = rewritePreviewUrl(st.url);
+    if (frame.src !== src) frame.src = src;
+    frame.hidden = false;
+    $("previewPlaceholder").hidden = true;
+  } else {
+    frame.hidden = true;
+    $("previewPlaceholder").hidden = false;
+  }
+  const log = $("previewLog");
+  const logs = (st.logs || []).slice(-8);
+  if (logs.length && !running) {
+    log.hidden = false;
+    log.textContent = logs.join("\n");
+  } else if (running) {
+    log.hidden = false;
+    log.textContent = logs.join("\n");
+  } else {
+    log.hidden = true;
+  }
+}
+
+let previewTimer = null;
+function pollPreview() {
+  clearInterval(previewTimer);
+  previewTimer = setInterval(async () => {
+    try {
+      const st = await api("/api/preview/status");
+      renderPreview(st);
+      if (st.state !== "starting") clearInterval(previewTimer);
+    } catch (_) { /* keep polling */ }
+  }, 1500);
+}
+
+async function togglePreview() {
+  switchTab("preview");
+  try {
+    if (state.previewState === "running" || state.previewState === "starting") {
+      const st = await api("/api/preview/stop", { method: "POST", body: {} });
+      renderPreview(st);
+      $("previewFrame").src = "about:blank";
+    } else {
+      const st = await api("/api/preview/start", { method: "POST", body: {} });
+      renderPreview(st);
+      if (st.state === "starting") pollPreview();
+    }
+  } catch (e) { toast(e.message, "error"); }
+}
+$("startStopPreviewBtn").addEventListener("click", togglePreview);
+$("previewStartBtn2").addEventListener("click", togglePreview);
+$("topPreviewBtn").addEventListener("click", togglePreview);
+$("refreshPreviewBtn").addEventListener("click", () => {
+  const f = $("previewFrame");
+  if (!f.hidden && f.src) f.src = f.src;
 });
 
 /* ---------------- chat & activity ---------------- */
@@ -343,9 +618,7 @@ function appendMessage(msg) {
   if (empty) empty.remove();
   const el = document.createElement("div");
   el.className = "msg " + msg.role + (msg.error ? " error" : "");
-  el.innerHTML = msg.role === "assistant"
-    ? renderMd(msg.text)
-    : `<div>${esc(msg.text)}</div>`;
+  el.innerHTML = msg.role === "assistant" ? renderMd(msg.text) : `<div>${esc(msg.text)}</div>`;
   const meta = document.createElement("div");
   meta.className = "msg-meta";
   meta.textContent = fmtTime(msg.ts);
@@ -367,11 +640,10 @@ function appendActivity(entry) {
   const icon = entry.kind === "error" ? "⚠️"
     : entry.kind === "tool" ? (TOOL_ICONS[entry.tool] || "🔧")
     : entry.kind === "step" ? "⟳" : "ℹ️";
-  const span = document.createElement("span");
-  span.innerHTML = `<span class="icon">${icon}</span><span>${esc(entry.text)}</span>`;
-  el.appendChild(span);
+  el.innerHTML = `<span class="icon">${icon}</span><span>${esc(entry.text)}</span>`;
   list.appendChild(el);
-  list.scrollTop = list.scrollHeight;
+  while (list.children.length > 300) list.firstChild.remove();
+  if (activityOpen) list.scrollTop = list.scrollHeight;
 }
 
 function setRunning(running) {
@@ -390,25 +662,35 @@ async function pollOnce() {
     if ((data.messages || []).length) state.msgSeq = data.messages_seq;
     for (const a of data.activity || []) appendActivity(a);
     if ((data.activity || []).length) state.activitySeq = data.activity_seq;
+    const was = state.wasRunning;
     setRunning(!!data.running);
+    state.wasRunning = !!data.running;
+    if (was && !data.running) {
+      // Task finished: refresh files/preview so changes are visible.
+      loadTree();
+      if (state.currentFile) openFile(state.currentFile);
+      try { renderPreview(await api("/api/preview/status")); } catch (_) {}
+    }
   } catch (_) { /* transient; next tick retries */ }
 }
 setInterval(pollOnce, 1200);
 
-async function sendTask() {
-  const prompt = $("promptInput").value.trim();
+async function sendTask(text) {
+  const prompt = (typeof text === "string" ? text : $("promptInput").value).trim();
   if (!prompt || state.running) return;
   try {
     await api("/api/task", { method: "POST", body: { prompt, agent: $("agentSelect").value } });
-    $("promptInput").value = "";
+    if (typeof text !== "string") $("promptInput").value = "";
     setRunning(true);
     await pollOnce();
   } catch (e) { toast(e.message, "error"); }
 }
-$("sendBtn").addEventListener("click", sendTask);
+$("sendBtn").addEventListener("click", () => sendTask());
 $("promptInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTask(); }
 });
+document.querySelectorAll("[data-quick]").forEach((b) =>
+  b.addEventListener("click", () => sendTask(b.dataset.quick)));
 $("stopBtn").addEventListener("click", async () => {
   try { await api("/api/task/stop", { method: "POST", body: {} }); toast("Stop requested…"); }
   catch (e) { toast(e.message, "error"); }
@@ -416,9 +698,6 @@ $("stopBtn").addEventListener("click", async () => {
 $("agentSelect").addEventListener("change", async (e) => {
   try { await api("/api/settings", { method: "POST", body: { agent: e.target.value } }); }
   catch (_) { /* non-critical */ }
-});
-$("clearActivityBtn").addEventListener("click", () => {
-  $("activityList").innerHTML = '<p class="muted small">Cleared. New activity will appear here.</p>';
 });
 
 /* ---------------- compare ---------------- */
@@ -475,7 +754,7 @@ async function runCompare() {
 }
 $("runCompareBtn").addEventListener("click", runCompare);
 
-/* ---------------- settings ---------------- */
+/* ---------------- settings handlers ---------------- */
 $("saveTokenBtn").addEventListener("click", async () => {
   const token = $("tokenInput").value;
   if (!token.trim()) { toast("Paste your Hugging Face token first.", "error"); return; }
@@ -495,11 +774,36 @@ $("validateTokenBtn").addEventListener("click", async () => {
   } catch (e) { toast(e.message, "error"); }
 });
 $("removeTokenBtn").addEventListener("click", async () => {
-  if (!confirm("Remove the saved Hugging Face token from this app (and from OpenCode's credential file)?"))
-    return;
+  if (!confirm("Remove the saved Hugging Face token from this app (and from OpenCode)?")) return;
   try {
     await api("/api/token/remove", { method: "POST", body: {} });
     toast("Token removed.");
+    await refreshStatus();
+  } catch (e) { toast(e.message, "error"); }
+});
+$("saveOrTokenBtn").addEventListener("click", async () => {
+  const token = $("orTokenInput").value;
+  if (!token.trim()) { toast("Paste your OpenRouter API key first.", "error"); return; }
+  $("saveOrTokenBtn").disabled = true;
+  try {
+    const data = await api("/api/openrouter-token", { method: "POST", body: { token } });
+    $("orTokenInput").value = "";
+    await refreshStatus();
+    toast(data.warning || "OpenRouter key saved — FREE models unlocked.", data.warning ? "" : "ok");
+  } catch (e) { toast(e.message, "error"); }
+  finally { $("saveOrTokenBtn").disabled = false; }
+});
+$("validateOrTokenBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/openrouter-token/validate", { method: "POST", body: {} });
+    toast(`OpenRouter key works (${data.label}).`, "ok");
+  } catch (e) { toast(e.message, "error"); }
+});
+$("removeOrTokenBtn").addEventListener("click", async () => {
+  if (!confirm("Remove the saved OpenRouter key from this app (and from OpenCode)?")) return;
+  try {
+    await api("/api/openrouter-token/remove", { method: "POST", body: {} });
+    toast("OpenRouter key removed.");
     await refreshStatus();
   } catch (e) { toast(e.message, "error"); }
 });
@@ -517,8 +821,8 @@ $("detectOpenCodeBtn").addEventListener("click", async () => {
 $("installOpenCodeBtn").addEventListener("click", async () => {
   try {
     await api("/api/opencode/install", { method: "POST", body: {} });
-    toast("Installing OpenCode in the background — watch the Activity panel in Chat.", "ok");
-    showView("chat");
+    toast("Installing OpenCode in the background — watch Activity below.", "ok");
+    closeDrawer();
   } catch (e) { toast(e.message, "error"); }
 });
 $("savePrefsBtn").addEventListener("click", async () => {
@@ -540,7 +844,8 @@ $("savePrefsBtn").addEventListener("click", async () => {
 (async function boot() {
   await refreshStatus();
   await loadModels(false);
+  await loadTree();
   await pollOnce();
-  // Refresh status occasionally so OpenCode detection/install progress shows.
+  try { renderPreview(await api("/api/preview/status")); } catch (_) {}
   setInterval(refreshStatus, 8000);
 })();

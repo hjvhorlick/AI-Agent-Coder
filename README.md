@@ -26,38 +26,47 @@ OpenCode for you — **no terminal required**, and **no AI runs on your computer
 Double-click **`run.bat`** instead. It sets itself up on first run and opens the
 app window. (If Python is missing it tells you where to get it.)
 
-### Then, in the app (the 3-step checklist)
+### Then, in the app
 
-1. **Add your Hugging Face token** — *Chat → Get started*, or *Settings*.
-   Create a free token at
-   [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained)
-   with the **“Make calls to Inference Providers”** permission, paste it in,
-   and click **Save & verify**.
-2. **Pick a model.** Green **FREE** models are listed first. Paid models use
-   provider pricing through your Hugging Face account (see *Free models, credits
-   & pricing* below) — check the price on each model card.
-3. **Choose a project folder**, switch the agent to **Build**, describe the work,
-   and press **Send**. Watch the **Activity** panel to see every file OpenCode
-   reads or edits and every command it runs.
+The main screen is your workspace: project files on the left, code/preview in
+the middle, coding chat on the right — settings are tucked away in the drawer
+(top right). You can start coding straight away: **Auto (FREE) mode** is on by
+default and picks an available free model for each task, no key needed.
 
-If the app says OpenCode isn’t found, open **Settings → OpenCode** and use
-**Install OpenCode via npm** (needs [Node.js LTS](https://nodejs.org)), or install
-it yourself with `npm install -g opencode-ai` and click **Detect**.
+1. **Choose a project folder** (top bar). The file explorer fills in on the left.
+2. Describe the work in the chat and press **Send**. Watch the Activity strip
+   (bottom) to see every file OpenCode reads or edits and every command it runs.
+3. Click **▶ Preview** to run your app — its dev server, or the static site —
+   in the Preview tab while you work.
+
+Optional, in the **⚙ Settings** drawer:
+
+- **Hugging Face token** — only needed for Hugging Face models. Create a free
+  token at
+  [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained)
+  with the **“Make calls to Inference Providers”** permission, paste it in,
+  and click **Save & verify**.
+- **OpenRouter key** — unlocks OpenRouter `:free` models (free key, no card).
+- If the app says OpenCode isn’t found, use **Install OpenCode via npm**
+  (needs [Node.js LTS](https://nodejs.org)), or install it yourself with
+  `npm install -g opencode-ai` and click **Detect**.
 
 ## What you get
 
 | Feature | Where |
 | --- | --- |
-| AI chat — describe the task, get the work done | **Chat & Code** view |
-| Model dropdown (switch anytime, no restart) | Top bar + **Models** view |
+| Coding chat — describe the task, get the work done | Right-hand chat panel |
+| Project file explorer — browse files, click to view code | Left panel |
+| Live preview — run your app (dev server or static site) while you work | **Preview** tab (top) |
+| Model dropdown (switch anytime, no restart) | Top bar + **Models** drawer |
 | **Auto (FREE) mode — default** | App picks an available free coding model per task and auto-switches to the next free model if one is busy/rate-limited/retired |
-| FREE models clearly badged, with pricing/provider status | **Models** view |
-| Test 1–3 models side by side (speed, cost, answer) | **Test & Compare** view |
+| FREE models clearly badged, with pricing/provider status | **Models** drawer |
+| Test 1–3 models side by side (speed, cost, answer) | **Compare** drawer |
 | Project folder picker | Top bar |
 | Coding via OpenCode (read/edit files, run commands, install deps, fix errors) | **Build** agent |
 | Read-only advice mode | **Plan** agent |
-| Live Activity feed of everything the agent does | Right-hand panel in Chat |
-| Secure token saving (Windows DPAPI) | **Settings** |
+| Live Activity feed of everything the agent does | Collapsible strip at the bottom |
+| Secure token saving (Windows DPAPI) | **Settings** drawer |
 
 ## How it works
 

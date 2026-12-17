@@ -18,6 +18,7 @@ from . import fallback_models
 from .hf_client import HFClient, HFError, ModelInfo, rank_models
 from .opencode_runner import OpenCodeInfo, OpenCodeRunner, wrap_windows_cmd
 from .openrouter_client import OpenRouterClient
+from .preview_runner import PreviewRunner
 from .redact import redact
 from .secret_store import OPENROUTER_KEY, SecretStore
 from .settings import SettingsStore
@@ -37,12 +38,15 @@ class AppService:
     def __init__(self, settings_store: SettingsStore, secret_store: SecretStore,
                  hf_client: HFClient | None = None,
                  runner: OpenCodeRunner | None = None,
-                 openrouter_client: OpenRouterClient | None = None):
+                 openrouter_client: OpenRouterClient | None = None,
+                 preview_runner: PreviewRunner | None = None,
+                 preview_host: str = "127.0.0.1"):
         self._settings_store = settings_store
         self._secrets = secret_store
         self._hf = hf_client or HFClient()
         self._or = openrouter_client or OpenRouterClient()
         self._runner = runner or OpenCodeRunner()
+        self._preview = preview_runner or PreviewRunner(host=preview_host)
         self._lock = threading.RLock()
 
         self._activity: list[dict] = []
@@ -512,6 +516,82 @@ class AppService:
                 self._session_id = ""
         self._append_activity("info", f"Project folder: {resolved}")
         return {"ok": True, "project_dir": resolved}
+
+    # -- project explorer + preview -------------------------------------------
+    _IGNORED_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv",
+                     "dist", "build", ".next", ".cache", "target"}
+
+    def _project_root(self) -> Path:
+        root = Path(self._settings_store.get().project_dir or "").expanduser()
+        if not root.is_dir():
+            raise ServiceError("Choose a project folder first.")
+        return root.resolve()
+
+    def project_tree(self) -> dict:
+        root = self._project_root()
+        counter = [0]
+
+        def build(directory: Path, depth: int) -> list[dict]:
+            if depth > 4 or counter[0] > 600:
+                return []
+            try:
+                entries = sorted(directory.iterdir(),
+                                   key=lambda p: (not p.is_dir(), p.name.lower()))
+            except OSError:
+                return []
+            nodes = []
+            for entry in entries:
+                if entry.is_dir() and (entry.name in self._IGNORED_DIRS
+                                       or entry.name.startswith(".")):
+                    continue
+                if entry.name == ".env":
+                    continue  # never surface secrets in the explorer
+                counter[0] += 1
+                if counter[0] > 600:
+                    break
+                rel = str(entry.relative_to(root))
+                if entry.is_dir():
+                    nodes.append({"name": entry.name, "path": rel, "type": "dir",
+                                  "children": build(entry, depth + 1)})
+                else:
+                    nodes.append({"name": entry.name, "path": rel, "type": "file"})
+            return nodes
+
+        return {"root": str(root), "name": root.name, "children": build(root, 0)}
+
+    def read_project_file(self, rel_path: str) -> dict:
+        root = self._project_root()
+        target = (root / (rel_path or "")).resolve()
+        if root not in target.parents and target != root:
+            raise ServiceError("That file is outside the project folder.")
+        if not target.is_file():
+            raise ServiceError("File not found in this project.")
+        if target.stat().st_size > 512_000:
+            raise ServiceError("File is too large to display (over 512 KB).")
+        try:
+            content = target.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, ValueError):
+            raise ServiceError("This looks like a binary file — it can't be shown as text.")
+        if "\x00" in content:
+            raise ServiceError("This looks like a binary file — it can't be shown as text.")
+        return {"path": str(target.relative_to(root)), "content": content}
+
+    def preview_start(self) -> dict:
+        root = self._project_root()
+        status = self._preview.start(str(root))
+        if status["state"] == "running":
+            self._append_activity("info", f"Preview ({status['mode']}) running at {status['url']}")
+        elif status["error"]:
+            self._append_activity("error", f"Preview: {status['error']}")
+        return status
+
+    def preview_status(self) -> dict:
+        return self._preview.status()
+
+    def preview_stop(self) -> dict:
+        status = self._preview.stop()
+        self._append_activity("info", "Preview stopped.")
+        return status
 
     # -- coding runs ---------------------------------------------------------------
     def start_task(self, prompt: str, agent: str | None = None) -> dict:

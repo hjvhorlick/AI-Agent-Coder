@@ -115,6 +115,18 @@ def make_handler(service: AppService, api_key: str):
                     return self._json(200, service.list_models(refresh=query.get("refresh") == "1"))
                 except Exception as exc:
                     return self._error(502, str(exc))
+            if path == "/api/project/tree":
+                try:
+                    return self._json(200, service.project_tree())
+                except ServiceError as exc:
+                    return self._error(400, str(exc))
+            if path == "/api/project/file":
+                try:
+                    return self._json(200, service.read_project_file(query.get("path") or ""))
+                except ServiceError as exc:
+                    return self._error(400, str(exc))
+            if path == "/api/preview/status":
+                return self._json(200, service.preview_status())
             if path == "/api/poll":
                 try:
                     since = int(query.get("activity_since") or 0)
@@ -159,6 +171,10 @@ def make_handler(service: AppService, api_key: str):
                         str(body.get("prompt") or ""), body.get("agent")))
                 if path == "/api/task/stop":
                     return self._json(200, service.stop_task())
+                if path == "/api/preview/start":
+                    return self._json(200, service.preview_start())
+                if path == "/api/preview/stop":
+                    return self._json(200, service.preview_stop())
                 if path == "/api/settings":
                     return self._json(200, service.update_settings(body))
                 if path == "/api/test":

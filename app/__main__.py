@@ -21,11 +21,12 @@ from .server import create_server
 from .desktop import open_browser, run_desktop
 
 
-def build_service(data_dir: Path | None = None) -> AppService:
+def build_service(data_dir: Path | None = None, host: str = "127.0.0.1") -> AppService:
     data_dir = Path(data_dir) if data_dir else app_data_dir()
     return AppService(
         settings_store=SettingsStore(data_dir=data_dir),
         secret_store=default_store(data_dir),
+        preview_host=host,
     )
 
 
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     data_dir = Path(args.data_dir).expanduser() if args.data_dir else None
-    service = build_service(data_dir)
+    service = build_service(data_dir, host=args.host)
     server = create_server(service, port=args.port, host=args.host)
     server.start()
 

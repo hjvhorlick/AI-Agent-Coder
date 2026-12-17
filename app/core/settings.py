@@ -26,7 +26,7 @@ def app_data_dir(platform: str | None = None, env: dict | None = None) -> Path:
 
 @dataclass
 class Settings:
-    hf_model: str = ""
+    hf_model: str = "auto/free"  # sentinel: app auto-picks an available FREE model per task
     project_dir: str = ""
     agent: str = "build"  # "build" (edits files) | "plan" (read-only)
     bill_to_org: str = ""  # optional X-HF-Bill-To organisation
@@ -54,9 +54,13 @@ class SettingsStore:
     def _load(self) -> Settings:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            return Settings.from_dict(data if isinstance(data, dict) else {})
+            settings = Settings.from_dict(data if isinstance(data, dict) else {})
         except Exception:
-            return Settings()
+            settings = Settings()
+        if not settings.hf_model:
+            # Fresh/legacy stores: Auto FREE mode is the intended default.
+            settings.hf_model = "auto/free"
+        return settings
 
     def get(self) -> Settings:
         return self._settings

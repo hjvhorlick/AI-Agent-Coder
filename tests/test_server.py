@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from fake_doubles import FakeHFClient, FakePopenFactory  # noqa: E402
+from fake_doubles import FakeHFClient, FakeOpenRouterClient, FakePopenFactory  # noqa: E402
 from app.core.opencode_runner import OpenCodeRunner  # noqa: E402
 from app.core.secret_store import MemorySecretStore  # noqa: E402
 from app.core.service import AppService  # noqa: E402
@@ -27,6 +27,7 @@ class TestServer(unittest.TestCase):
             settings_store=SettingsStore(data_dir=tmp),
             secret_store=MemorySecretStore(),
             hf_client=FakeHFClient(),
+            openrouter_client=FakeOpenRouterClient(),
             runner=OpenCodeRunner(popen_factory=FakePopenFactory()),
         )
         self.service.detect_opencode(path=str(exe), refresh=True)
@@ -82,6 +83,15 @@ class TestServer(unittest.TestCase):
         self.assertNotIn("hf_topsecret999", body)
         status, body = self.call("GET", "/api/status", key=self.key)
         self.assertNotIn("hf_topsecret999", body)
+
+    def test_openrouter_token_save_never_echoes_key(self):
+        status, body = self.call("POST", "/api/openrouter-token",
+                                 {"token": "sk-or-topsecret999"}, key=self.key)
+        self.assertEqual(status, 200)
+        self.assertNotIn("sk-or-topsecret999", body)
+        status, body = self.call("GET", "/api/status", key=self.key)
+        self.assertTrue(json.loads(body)["has_openrouter_token"])
+        self.assertNotIn("sk-or-topsecret999", body)
 
     def test_ui_assets_served(self):
         status, body = self.call("GET", "/")

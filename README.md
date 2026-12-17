@@ -108,6 +108,11 @@ it yourself with `npm install -g opencode-ai` and click **Detect**.
   `opencode`). They run inside OpenCode with **no Hugging Face token or credits
   needed**, free for a limited time. Some free models may log prompts to improve
   the model — check each model’s terms in OpenCode and don’t send secrets to them.
+- **OpenRouter `:free` models** are next: genuinely $0 (no credit purchase) with
+  a free OpenRouter key — no payment card needed, capped at 50 requests/day on
+  free accounts. Add the key under *Settings → OpenRouter free models*; OpenCode
+  then drives them like any other model. The live free list is fetched from
+  OpenRouter’s catalogue (only `:free` text models are included).
 - **Free Hugging Face accounts no longer include monthly inference credits**
   (changed October 2026). Paid models need purchased credits
   (*huggingface.co → Settings → Billing*), or **PRO** ($9/month, includes

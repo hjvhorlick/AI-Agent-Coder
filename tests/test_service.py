@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from fake_doubles import FakeHFClient, FakePopenFactory  # noqa: E402
+from fake_doubles import FakeHFClient, FakeOpenRouterClient, FakePopenFactory  # noqa: E402
 from app.core.hf_client import HFError  # noqa: E402
 from app.core.opencode_runner import OpenCodeRunner  # noqa: E402
 from app.core.secret_store import MemorySecretStore  # noqa: E402
@@ -26,7 +26,7 @@ def wait_until(predicate, timeout=6.0):
 
 
 class ServiceFixture(unittest.TestCase):
-    def make_service(self, td, hf=None, lines=None, returncode=0):
+    def make_service(self, td, hf=None, lines=None, returncode=0, or_client=None):
         tmp = Path(td)
         project = tmp / "project"
         project.mkdir(exist_ok=True)
@@ -37,6 +37,7 @@ class ServiceFixture(unittest.TestCase):
             settings_store=SettingsStore(data_dir=tmp),
             secret_store=MemorySecretStore(),
             hf_client=hf or FakeHFClient(),
+            openrouter_client=or_client or FakeOpenRouterClient(),
             runner=OpenCodeRunner(popen_factory=factory),
         )
         info = service.detect_opencode(path=str(exe), refresh=True)
@@ -139,6 +140,68 @@ class TestModels(ServiceFixture):
                              "opencode/big-pickle")
             self.assertTrue(any(m["id"] == "Qwen/Qwen2.5-Coder-32B-Instruct"
                                 for m in data["models"]))
+
+
+class TestOpenRouter(ServiceFixture):
+    def test_list_includes_openrouter_free_models(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            data = service.list_models()
+            or_models = [m for m in data["models"] if m["provider"] == "openrouter"]
+            self.assertTrue(or_models)
+            self.assertTrue(all(m["is_free"] for m in or_models))
+            self.assertTrue(any(m["id"] == "z-ai/glm-5.3:free" for m in or_models))
+            # order: opencode free, then openrouter free, then HF
+            specs = [m["opencode_spec"] for m in data["models"]]
+            self.assertLess(specs.index("opencode/big-pickle"),
+                            specs.index("openrouter/z-ai/glm-5.3:free"))
+            self.assertLess(specs.index("openrouter/z-ai/glm-5.3:free"),
+                            specs.index("huggingface/openai/gpt-oss-120b"))
+
+    def test_save_and_remove_openrouter_key(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            result = service.save_openrouter_token("sk-or-test123")
+            self.assertTrue(result["verified"])
+            self.assertTrue(service.get_status()["has_openrouter_token"])
+            self.assertNotIn("sk-or-test123", json.dumps(service.get_status()))
+            service.remove_openrouter_token()
+            self.assertFalse(service.get_status()["has_openrouter_token"])
+
+    def test_save_rejected_openrouter_key_stores_nothing(self):
+        with tempfile.TemporaryDirectory() as td:
+            orc = FakeOpenRouterClient(validate_error=HFError("bad key", status=401))
+            service, *_ = self.make_service(td, or_client=orc)
+            with self.assertRaises(ServiceError):
+                service.save_openrouter_token("sk-or-bad")
+            self.assertFalse(service.get_status()["has_openrouter_token"])
+
+    def test_openrouter_run_requires_key_then_uses_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, factory, project, _ = self.make_service(td, lines=RUN_LINES)
+            service.list_models()
+            service.select_model("openrouter/z-ai/glm-5.3:free")
+            service.select_project(str(project))
+            with self.assertRaises(ServiceError) as ctx:
+                service.start_task("Write code")
+            self.assertIn("OpenRouter", str(ctx.exception))
+            service.save_openrouter_token("sk-or-test123")
+            service.start_task("Write code")
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            run_cmd = factory.run_procs[-1].cmd
+            self.assertIn("openrouter/z-ai/glm-5.3:free", run_cmd)
+            self.assertEqual(factory.kwargs[-1]["env"].get("OPENROUTER_API_KEY"),
+                             "sk-or-test123")
+
+    def test_test_model_routes_to_openrouter(self):
+        with tempfile.TemporaryDirectory() as td:
+            orc = FakeOpenRouterClient()
+            service, *_ = self.make_service(td, or_client=orc)
+            service.save_openrouter_token("sk-or-test123")
+            out = service.test_model("openrouter/z-ai/glm-5.3:free", "hi")
+            self.assertTrue(out["ok"])
+            # provider prefix stripped for the API call itself
+            self.assertEqual(orc.chat_calls[0][0], "z-ai/glm-5.3:free")
 
 
 class TestProject(ServiceFixture):

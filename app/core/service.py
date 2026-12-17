@@ -17,8 +17,9 @@ from pathlib import Path
 from . import fallback_models
 from .hf_client import HFClient, HFError, ModelInfo, rank_models
 from .opencode_runner import OpenCodeInfo, OpenCodeRunner, wrap_windows_cmd
+from .openrouter_client import OpenRouterClient
 from .redact import redact
-from .secret_store import SecretStore
+from .secret_store import OPENROUTER_KEY, SecretStore
 from .settings import SettingsStore
 
 MODEL_CACHE_TTL = 600  # seconds
@@ -35,10 +36,12 @@ class ServiceError(Exception):
 class AppService:
     def __init__(self, settings_store: SettingsStore, secret_store: SecretStore,
                  hf_client: HFClient | None = None,
-                 runner: OpenCodeRunner | None = None):
+                 runner: OpenCodeRunner | None = None,
+                 openrouter_client: OpenRouterClient | None = None):
         self._settings_store = settings_store
         self._secrets = secret_store
         self._hf = hf_client or HFClient()
+        self._or = openrouter_client or OpenRouterClient()
         self._runner = runner or OpenCodeRunner()
         self._lock = threading.RLock()
 
@@ -55,11 +58,15 @@ class AppService:
         self._installing = False
 
         self._model_cache: dict | None = None
-        # Token is read once into memory; never sent back to the frontend.
+        # Tokens are read once into memory; never sent back to the frontend.
         try:
             self._token: str | None = secret_store.get()
         except Exception:
             self._token = None
+        try:
+            self._or_token: str | None = secret_store.get(OPENROUTER_KEY)
+        except Exception:
+            self._or_token = None
 
         # Locate OpenCode now (cheap), probe it in the background (slow-ish).
         settings = settings_store.get()
@@ -70,7 +77,7 @@ class AppService:
         self._opencode_detected = False
         self._detect_gen = 0  # guards the background probe against clobbering explicit detects
         threading.Thread(target=self._detect_background, daemon=True).start()
-        if self._token and self._opencode_exe:
+        if (self._token or self._or_token) and self._opencode_exe:
             threading.Thread(target=self._sync_opencode_auth, daemon=True).start()
 
     # -- internal helpers ---------------------------------------------------
@@ -91,12 +98,19 @@ class AppService:
 
     def _sync_opencode_auth(self) -> None:
         with self._lock:
-            info, token = self._opencode_info, self._token
-        if token and info.found:
-            try:
-                self._runner.ensure_auth(info, token)
-            except Exception:
-                pass
+            info, token, or_token = self._opencode_info, self._token, self._or_token
+        if not info.found:
+            return
+        for tok, provider in ((token, "huggingface"), (or_token, "openrouter")):
+            if tok:
+                try:
+                    self._runner.ensure_auth(info, tok, provider=provider)
+                except Exception:
+                    pass
+
+    def _all_secrets(self) -> list[str]:
+        with self._lock:
+            return [t for t in (self._token, self._or_token) if t]
 
     def _append_activity(self, kind: str, text: str, tool: str = "") -> dict:
         with self._lock:
@@ -105,7 +119,7 @@ class AppService:
                 "seq": self._activity_seq,
                 "ts": time.time(),
                 "kind": kind,
-                "text": redact(text, [self._token or ""]),
+                "text": redact(text, self._all_secrets()),
                 "tool": tool,
             }
             self._activity.append(entry)
@@ -120,7 +134,7 @@ class AppService:
                 "seq": self._msg_seq,
                 "id": self._msg_seq,
                 "role": role,
-                "text": redact(text, [self._token or ""]),
+                "text": redact(text, self._all_secrets()),
                 "ts": time.time(),
                 "error": error,
             }
@@ -181,6 +195,7 @@ class AppService:
                 settings_dict["hf_model"] = self._model_key(settings_dict["hf_model"])
             return {
                 "has_token": self._token is not None,
+                "has_openrouter_token": self._or_token is not None,
                 "token_storage": self._secrets.description,
                 "settings": settings_dict,
                 "opencode": {**info.to_dict(), "pending": not detected},
@@ -188,7 +203,7 @@ class AppService:
                 "running": self._running,
                 "models_meta": models_meta,
                 "onboarding": {
-                    "token": self._token is not None,
+                    "token": self._token is not None or self._or_token is not None,
                     "model": bool(settings.hf_model),
                     "project": bool(settings.project_dir),
                     "opencode": info.found,
@@ -270,6 +285,64 @@ class AppService:
         except HFError as exc:
             raise ServiceError(exc.message) from exc
 
+    # -- OpenRouter key (free models) --------------------------------------------
+    def save_openrouter_token(self, token: str) -> dict:
+        token = (token or "").strip()
+        if not token:
+            raise ServiceError("Paste your OpenRouter API key first.")
+        verified = False
+        label = None
+        warning = None
+        try:
+            label = self._or.validate_key(token)["label"]
+            verified = True
+        except HFError as exc:
+            if exc.status in (401, 403):
+                raise ServiceError(
+                    "OpenRouter rejected that key (401). Create a free key at "
+                    "openrouter.ai/settings/keys and copy the full value.") from exc
+            warning = ("Saved, but we couldn't verify it right now "
+                       f"({exc.message}) You can check it again later in Settings.")
+        self._secrets.set(token, key=OPENROUTER_KEY)
+        with self._lock:
+            self._or_token = token
+        self._append_activity("info", "OpenRouter key saved for its free models.")
+        info = self._info()
+        if info.found:
+            for w in self._runner.ensure_auth(info, token, provider="openrouter"):
+                self._append_activity("info", w)
+        return {
+            "ok": True,
+            "verified": verified,
+            "label": label,
+            "warning": warning,
+            "has_openrouter_token": True,
+        }
+
+    def remove_openrouter_token(self) -> dict:
+        self._secrets.delete(key=OPENROUTER_KEY)
+        with self._lock:
+            self._or_token = None
+        info = self._info()
+        if info.found:
+            try:
+                self._runner.remove_auth(info, provider="openrouter")
+            except Exception:
+                pass
+        self._append_activity("info", "OpenRouter key removed from this app and from OpenCode.")
+        return {"ok": True, "has_openrouter_token": False}
+
+    def validate_saved_openrouter_token(self) -> dict:
+        with self._lock:
+            token = self._or_token
+        if not token:
+            raise ServiceError("No OpenRouter key saved yet.")
+        try:
+            label = self._or.validate_key(token)["label"]
+            return {"ok": True, "label": label}
+        except HFError as exc:
+            raise ServiceError(exc.message) from exc
+
     # -- models -------------------------------------------------------------------
     def list_models(self, refresh: bool = False) -> dict:
         with self._lock:
@@ -292,11 +365,19 @@ class AppService:
                 "error": f"Couldn't fetch the live model list ({exc.message}) Showing a built-in offline list.",
             }
         payload["fetched_at_ts"] = time.time()
-        # OpenCode's built-in free models always lead the list: they need
-        # no HF token or credits and are genuinely FREE (limited time).
+        # FREE routes lead the list: OpenCode's built-in free models (no
+        # key), then OpenRouter's :free variants (free key, daily cap),
+        # then the Hugging Face catalogue (ranked, FREE promos first).
+        try:
+            or_models = self._or.list_models()
+            if not or_models:
+                raise HFError("OpenRouter returned no free models right now")
+        except Exception:
+            or_models = fallback_models.build_openrouter_free_models()
         merged: list[ModelInfo] = []
         seen: set[str] = set()
-        for m in fallback_models.build_opencode_free_models() + list(payload["models"]):
+        for m in (fallback_models.build_opencode_free_models()
+                  + list(or_models) + list(payload["models"])):
             if m.opencode_spec not in seen:
                 seen.add(m.opencode_spec)
                 merged.append(m)
@@ -391,13 +472,19 @@ class AppService:
                 raise ServiceError("A task is already running. Stop it before sending another.")
             settings = self._settings_store.get()
             token = self._token
+            or_token = self._or_token
         model_spec = self._model_key(settings.hf_model)
         provider = self._provider_of(model_spec)
         # OpenCode's built-in free models need no token at all; Hugging
-        # Face models need the saved HF token.
+        # Face models need the saved HF token; OpenRouter models need a
+        # (free) OpenRouter key.
         if provider == "huggingface" and not token:
             raise ServiceError("Add your Hugging Face token in Settings first "
                                "(or pick an OpenCode FREE model, which needs no token).")
+        if provider == "openrouter" and not or_token:
+            raise ServiceError("Add your free OpenRouter key in Settings first "
+                               "(free at openrouter.ai/settings/keys, no card needed), "
+                               "or pick an OpenCode FREE model.")
         if agent is None:
             agent = settings.agent
         if agent not in ("build", "plan"):
@@ -425,6 +512,9 @@ class AppService:
             bare_id = model_spec.split("/", 1)[1]
             for w in self._runner.ensure_model_config(info, bare_id, settings.bill_to_org):
                 self._append_activity("info", w)
+        elif provider == "openrouter":
+            for w in self._runner.ensure_auth(info, or_token, provider="openrouter"):
+                self._append_activity("info", w)
 
         self._append_message("user", prompt)
         self._append_activity(
@@ -439,7 +529,10 @@ class AppService:
                     model_id=model_spec, agent=agent,
                     session_id=session_id,
                     token=token if provider == "huggingface" else "",
-                    auto_approve=settings.auto_approve)
+                    auto_approve=settings.auto_approve,
+                    extra_env=({"OPENROUTER_API_KEY": or_token}
+                               if provider == "openrouter" and or_token else None),
+                    extra_secrets=[or_token] if provider == "openrouter" and or_token else None)
                 with self._lock:
                     self._handle = handle
                 def _on_event(ev):
@@ -526,14 +619,25 @@ class AppService:
         return None
 
     def test_model(self, model_id: str, prompt: str) -> dict:
-        if self._provider_of(model_id) != "huggingface":
+        provider = self._provider_of(model_id)
+        prefix = f"{provider}/"
+        bare_id = model_id[len(prefix):] if model_id.startswith(prefix) else model_id
+        if provider == "huggingface":
+            with self._lock:
+                token = self._token
+            if not token:
+                raise ServiceError("Add your Hugging Face token in Settings first.")
+            client = self._hf
+        elif provider == "openrouter":
+            with self._lock:
+                token = self._or_token
+            if not token:
+                raise ServiceError("Add your free OpenRouter key in Settings first.")
+            client = self._or
+        else:
             raise ServiceError(
                 "OpenCode built-in free models run through OpenCode, not the direct "
                 "test API — use them from the Chat view instead.")
-        with self._lock:
-            token = self._token
-        if not token:
-            raise ServiceError("Add your Hugging Face token in Settings first.")
         prompt = (prompt or "").strip()
         if not prompt:
             raise ServiceError("Type a test prompt first.")
@@ -541,7 +645,7 @@ class AppService:
             {"role": "system", "content": TEST_SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ]
-        result = self._hf.chat_completion(token, model_id, messages)
+        result = client.chat_completion(token, bare_id, messages)
         info = self._model_info(model_id)
         return {
             "model": model_id,

@@ -76,6 +76,35 @@ class FakeHFClient:
                           prompt_tokens=1000, completion_tokens=500)
 
 
+class FakeOpenRouterClient:
+    """Drop-in for OpenRouterClient at the service layer."""
+
+    def __init__(self, models=None, validate_error: HFError | None = None,
+                 chat_errors: dict[str, HFError] | None = None):
+        if models is None:
+            from app.core.fallback_models import build_openrouter_free_models
+            models = build_openrouter_free_models()
+        self._models = models
+        self._validate_error = validate_error
+        self._chat_errors = chat_errors or {}
+        self.chat_calls: list[tuple] = []
+
+    def validate_key(self, token):
+        if self._validate_error:
+            raise self._validate_error
+        return {"label": "test-key"}
+
+    def list_models(self):
+        return self._models
+
+    def chat_completion(self, token, model_id, messages, **kw):
+        self.chat_calls.append((model_id, messages))
+        if model_id in self._chat_errors:
+            raise self._chat_errors[model_id]
+        return ChatResult(text=f"answer from {model_id}", model=model_id, latency_ms=33,
+                          prompt_tokens=100, completion_tokens=50)
+
+
 class FakeProc:
     """Stand-in for subprocess.Popen (probe + streaming modes)."""
 

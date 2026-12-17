@@ -41,6 +41,40 @@ _OPENCODE_FREE_NOTE = (
 )
 
 
+# OpenRouter free variants (ids ending in :free are $0 with no credit
+# purchase required; free account is rate-limited to 50 requests/day).
+# Curated snapshot used when the live OpenRouter catalogue can't be fetched.
+_OPENROUTER_FREE_IDS: list[tuple[str, int | None]] = [
+    ("z-ai/glm-5.3:free", 1_048_576),
+    ("nvidia/nemotron-3-ultra-550b-a55b:free", 1_000_000),
+    ("nvidia/nemotron-3.5-lightning:free", 1_000_000),
+    ("google/gemma-4-26b-a4b-it:free", 262_144),
+    ("liquid/lfm-3-1.7b:free", 262_144),
+]
+_OPENROUTER_FREE_NOTE = (
+    "OpenRouter FREE variant — needs a free OpenRouter key (no card); "
+    "50 requests/day cap on free accounts."
+)
+
+
+def build_openrouter_free_models():
+    """ModelInfo entries for known OpenRouter :free models (offline snapshot)."""
+    from .hf_client import ModelInfo, ProviderInfo
+
+    return [
+        ModelInfo(
+            id=model_id,
+            provider="openrouter",
+            note=_OPENROUTER_FREE_NOTE,
+            providers=[ProviderInfo(
+                provider="openrouter", status="live", context_length=context,
+                input_price=0.0, output_price=0.0, is_free=True, supports_tools=True,
+            )],
+        )
+        for model_id, context in _OPENROUTER_FREE_IDS
+    ]
+
+
 def build_opencode_free_models():
     """ModelInfo entries for OpenCode's built-in free models."""
     from .hf_client import ModelInfo, ProviderInfo

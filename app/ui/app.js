@@ -119,6 +119,12 @@ function renderStatus(st) {
   $("tokenStatus").textContent = st.has_token
     ? `Token saved securely (${st.token_storage}).`
     : "No token saved.";
+  if ($("dotOrToken")) {
+    setDot($("dotOrToken"), st.has_openrouter_token ? "ok" : "");
+    $("orTokenStatus").textContent = st.has_openrouter_token
+      ? "OpenRouter key saved — its FREE models are unlocked."
+      : "No OpenRouter key saved (only needed for OpenRouter :free models).";
+  }
 
   const oc = st.opencode;
   if (oc.pending) { setDot($("dotOpenCode"), "warn"); $("sideOpenCode").textContent = "OpenCode: checking…"; }
@@ -166,7 +172,9 @@ function updateComposerHint() {
   bits.push(s.hf_model ? `Model: ${s.hf_model}` : "No model chosen");
   bits.push(s.project_dir ? `Project: ${s.project_dir.split(/[\\/]/).pop()}` : "No project chosen");
   const isHfModel = !s.hf_model || s.hf_model.startsWith("huggingface/");
-  if (!st.has_token && isHfModel) bits.push("Add your HF token in Settings (or pick an OpenCode FREE model)");
+  const isOrModel = (s.hf_model || "").startsWith("openrouter/");
+  if (!st.has_token && isHfModel) bits.push("Add your HF token in Settings (or pick a FREE model)");
+  if (!st.has_openrouter_token && isOrModel) bits.push("Add your free OpenRouter key in Settings");
   if (!st.opencode.found && !st.opencode.pending) bits.push("OpenCode not installed");
   $("composerHint").textContent = bits.join(" · ");
 }
@@ -194,26 +202,26 @@ function populateModelSelects() {
   }
   if (current) sel.value = current;
 
-  // Compare/Test calls the HF API directly, so its picker only lists
-  // Hugging Face models (OpenCode free models run via Chat instead).
-  const hfModels = state.models.filter((m) => (m.provider || "huggingface") === "huggingface");
+  // Compare/Test calls provider APIs directly (HF + OpenRouter), so its
+  // picker lists those; OpenCode built-in free models run via Chat only.
+  const hfModels = state.models.filter((m) => (m.provider || "huggingface") !== "opencode");
   const picker = $("comparePicker");
   const chosen = new Set([...picker.selectedOptions].map((o) => o.value));
   picker.innerHTML = "";
   for (const m of hfModels) {
     const o = document.createElement("option");
-    o.value = m.id; o.textContent = modelOptionLabel(m);
-    if (chosen.has(m.id)) o.selected = true;
+    o.value = m.opencode_spec || m.id; o.textContent = modelOptionLabel(m);
+    if (chosen.has(o.value)) o.selected = true;
     picker.appendChild(o);
   }
   if (!chosen.size && hfModels.length) {
-    // default: current HF model (if any) + first FREE coding-ready alternative
+    // default: current model (if direct-testable) + first FREE alternative
     const curSpec = state.selectedModel || "";
     const first = hfModels.find((m) => m.opencode_spec === curSpec) || hfModels[0];
-    const alt = hfModels.find((m) => m.id !== first.id && m.is_free && m.supports_tools)
-      || hfModels.find((m) => m.id !== first.id);
+    const alt = hfModels.find((m) => m.opencode_spec !== first.opencode_spec && m.is_free && m.supports_tools)
+      || hfModels.find((m) => m.opencode_spec !== first.opencode_spec);
     [first, alt].filter(Boolean).forEach((m) => {
-      const o = picker.querySelector(`option[value="${CSS.escape(m.id)}"]`);
+      const o = picker.querySelector(`option[value="${CSS.escape(m.opencode_spec || m.id)}"]`);
       if (o) o.selected = true;
     });
   }
@@ -268,7 +276,7 @@ function renderModelCards() {
       <div class="mc-actions">
         <button class="btn ${state.selectedModel === (m.opencode_spec || m.id) ? "secondary" : "primary"}" data-use="${esc(m.opencode_spec || m.id)}">
           ${state.selectedModel === (m.opencode_spec || m.id) ? "✓ Selected" : "Use this model"}</button>
-        ${(m.provider || "huggingface") === "huggingface" ? `<button class="btn secondary" data-test="${esc(m.id)}">Test</button>` : ""}
+        ${(m.provider || "huggingface") !== "opencode" ? `<button class="btn secondary" data-test="${esc(m.opencode_spec || m.id)}">Test</button>` : ""}
       </div>`;
     frag.appendChild(card);
   }
@@ -528,6 +536,33 @@ $("removeTokenBtn").addEventListener("click", async () => {
   try {
     await api("/api/token/remove", { method: "POST", body: {} });
     toast("Token removed.");
+    await refreshStatus();
+  } catch (e) { toast(e.message, "error"); }
+});
+$("saveOrTokenBtn").addEventListener("click", async () => {
+  const token = $("orTokenInput").value;
+  if (!token.trim()) { toast("Paste your OpenRouter API key first.", "error"); return; }
+  $("saveOrTokenBtn").disabled = true;
+  try {
+    const data = await api("/api/openrouter-token", { method: "POST", body: { token } });
+    $("orTokenInput").value = "";
+    await refreshStatus();
+    toast(data.warning || "OpenRouter key saved — FREE models unlocked.", data.warning ? "" : "ok");
+  } catch (e) { toast(e.message, "error"); }
+  finally { $("saveOrTokenBtn").disabled = false; }
+});
+$("validateOrTokenBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/openrouter-token/validate", { method: "POST", body: {} });
+    toast(`OpenRouter key works (${data.label}).`, "ok");
+  } catch (e) { toast(e.message, "error"); }
+});
+$("removeOrTokenBtn").addEventListener("click", async () => {
+  if (!confirm("Remove the saved OpenRouter key from this app (and from OpenCode)?"))
+    return;
+  try {
+    await api("/api/openrouter-token/remove", { method: "POST", body: {} });
+    toast("OpenRouter key removed.");
     await refreshStatus();
   } catch (e) { toast(e.message, "error"); }
 });

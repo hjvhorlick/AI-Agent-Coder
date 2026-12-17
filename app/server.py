@@ -139,6 +139,12 @@ def make_handler(service: AppService, api_key: str):
                     return self._json(200, service.remove_token())
                 if path == "/api/token/validate":
                     return self._json(200, service.validate_saved_token())
+                if path == "/api/openrouter-token":
+                    return self._json(200, service.save_openrouter_token(str(body.get("token") or "")))
+                if path == "/api/openrouter-token/remove":
+                    return self._json(200, service.remove_openrouter_token())
+                if path == "/api/openrouter-token/validate":
+                    return self._json(200, service.validate_saved_openrouter_token())
                 if path == "/api/model":
                     return self._json(200, service.select_model(str(body.get("model") or "")))
                 if path == "/api/project":

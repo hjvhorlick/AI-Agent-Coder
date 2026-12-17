@@ -205,10 +205,31 @@
       </div>
 
       <div class="card">
+        <h2>OpenRouter free models <span class="badge free">FREE key</span></h2>
+        <p class="row-status"><span id="dotOrToken" class="dot"></span><span id="orTokenStatus">No OpenRouter key saved.</span></p>
+        <p class="muted">OpenRouter hosts models whose ids end in <code>:free</code> — genuinely $0, no credit
+        purchase needed. Create a free key (no card) at
+        <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">openrouter.ai/settings/keys</a>,
+        then paste it here. Free accounts are capped at 50 requests/day — plenty for testing and small tasks.</p>
+        <label class="field">
+          <span>OpenRouter API key</span>
+          <span class="inline">
+            <input id="orTokenInput" type="password" placeholder="sk-or-…" autocomplete="off" spellcheck="false">
+            <button id="saveOrTokenBtn" class="btn primary" type="button">Save &amp; verify</button>
+          </span>
+        </label>
+        <div class="row">
+          <button id="validateOrTokenBtn" class="btn secondary" type="button">Test saved key</button>
+          <button id="removeOrTokenBtn" class="btn danger-ghost" type="button">Remove key</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h2>Free models, credits &amp; pricing</h2>
         <ul class="info-list">
           <li><span class="badge free">FREE</span> models cost $0 right now on at least one provider (promotions can end).</li>
           <li><strong>OpenCode built-in FREE models</strong> (listed first, badge “opencode”) need <em>no Hugging Face token or credits at all</em> — they're free for a limited time inside OpenCode. Some may log your prompts to improve the model, so don't send secrets to them.</li>
+          <li><strong>OpenRouter <code>:free</code> models</strong> are $0 with a free OpenRouter key (no card, 50 requests/day cap) — the largest pool of genuinely free coding models.</li>
           <li>Paid models are billed at the provider's own price through your Hugging Face account — Hugging Face adds no markup. Prices shown are USD per 1M tokens.</li>
           <li>Free Hugging Face accounts no longer include monthly inference credits: paid models need purchased credits, or PRO ($9/month, includes $2/month credit).</li>
           <li>Error <strong>402</strong> means “no credit available”; <strong>429</strong> means rate-limited; <strong>503</strong> means the model is busy — pick another model or retry.</li>

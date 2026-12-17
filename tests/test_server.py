@@ -75,7 +75,7 @@ class TestServer(unittest.TestCase):
         self.assertIn("openai/gpt-oss-120b", body)
         status, body = self.call("GET", "/api/status", key=self.key)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["settings"]["hf_model"], "opencode/big-pickle")
+        self.assertEqual(json.loads(body)["settings"]["hf_model"], "auto/free")
 
     def test_token_save_never_echoes_token(self):
         status, body = self.call("POST", "/api/token", {"token": "hf_topsecret999"}, key=self.key)

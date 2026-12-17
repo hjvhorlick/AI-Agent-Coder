@@ -169,7 +169,8 @@ function updateComposerHint() {
   if (!st) return;
   const s = st.settings;
   const bits = [];
-  bits.push(s.hf_model ? `Model: ${s.hf_model}` : "No model chosen");
+  if (s.hf_model === "auto/free") bits.push("🤖 Auto FREE mode — app picks an available free model each task");
+  else bits.push(s.hf_model ? `Model: ${s.hf_model}` : "No model chosen");
   bits.push(s.project_dir ? `Project: ${s.project_dir.split(/[\\/]/).pop()}` : "No project chosen");
   const isHfModel = !s.hf_model || s.hf_model.startsWith("huggingface/");
   const isOrModel = (s.hf_model || "").startsWith("openrouter/");
@@ -195,12 +196,16 @@ function populateModelSelects() {
   const sel = $("modelSelect");
   const current = state.selectedModel || sel.value;
   sel.innerHTML = "";
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "auto/free";
+  autoOpt.textContent = "🤖 Auto (FREE) — app picks an available free model for each task";
+  sel.appendChild(autoOpt);
   for (const m of state.models) {
     const o = document.createElement("option");
     o.value = m.opencode_spec || m.id; o.textContent = modelOptionLabel(m);
     sel.appendChild(o);
   }
-  if (current) sel.value = current;
+  sel.value = current || "auto/free";
 
   // Compare/Test calls provider APIs directly (HF + OpenRouter), so its
   // picker lists those; OpenCode built-in free models run via Chat only.

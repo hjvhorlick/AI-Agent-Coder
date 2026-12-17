@@ -138,9 +138,12 @@ class FakeProc:
 class FakePopenFactory:
     """Records every spawned process; streams `lines` for `run` commands."""
 
-    def __init__(self, lines=None, returncode=0):
+    def __init__(self, lines=None, returncode=0, run_script=None):
         self.lines = lines or []
         self.returncode = returncode
+        # Optional per-run script: list of (lines, returncode) consumed in
+        # order by successive `run` processes (for failover tests).
+        self.run_script = list(run_script) if run_script else []
         self.procs: list[FakeProc] = []
         self.kwargs: list[dict] = []
 
@@ -148,8 +151,13 @@ class FakePopenFactory:
         self.kwargs.append(kwargs)
         joined = " ".join(str(c) for c in cmd)
         probing = "--version" in joined or "--help" in joined or "debug" in joined
-        proc = FakeProc(cmd, lines=[] if probing else self.lines,
-                        returncode=0 if probing else self.returncode)
+        if probing:
+            proc = FakeProc(cmd, lines=[], returncode=0)
+        elif self.run_script:
+            lines, rc = self.run_script.pop(0)
+            proc = FakeProc(cmd, lines=lines, returncode=rc)
+        else:
+            proc = FakeProc(cmd, lines=self.lines, returncode=self.returncode)
         self.procs.append(proc)
         return proc
 

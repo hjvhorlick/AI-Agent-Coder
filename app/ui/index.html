@@ -46,7 +46,7 @@
           </span>
         </label>
         <label class="field">
-          <span>Model (Hugging Face)</span>
+          <span>Model</span>
           <span class="inline">
             <select id="modelSelect" aria-label="Hugging Face model"></select>
             <button id="refreshModelsBtn" class="btn secondary" type="button" title="Refresh model list">↻</button>
@@ -67,16 +67,16 @@
           <div class="step" id="stepToken">
             <div class="step-num">1</div>
             <div class="step-body">
-              <strong>Add your Hugging Face token</strong>
-              <p>Free to create. The app stores it encrypted and never shows it again.</p>
-              <button class="btn primary" type="button" data-goto="settings">Add token</button>
+              <strong>Optional: add free keys for more models</strong>
+              <p>Not needed for Auto FREE models. A free OpenRouter key (no card) or HF token unlocks more free models — stored encrypted, never shown again.</p>
+              <button class="btn primary" type="button" data-goto="settings">Add keys (optional)</button>
             </div>
           </div>
           <div class="step" id="stepModel">
             <div class="step-num">2</div>
             <div class="step-body">
-              <strong>Pick a model — FREE ones first</strong>
-              <p>Green-badged models are currently $0 on at least one provider.</p>
+              <strong>Leave it on Auto (FREE) — nothing to pick</strong>
+              <p>Auto finds an available free coding model for each task and switches automatically if one is busy. You can also pick a specific model below.</p>
               <button class="btn secondary" type="button" data-goto="models">Browse models</button>
             </div>
           </div>

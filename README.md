@@ -50,6 +50,7 @@ it yourself with `npm install -g opencode-ai` and click **Detect**.
 | --- | --- |
 | AI chat — describe the task, get the work done | **Chat & Code** view |
 | Model dropdown (switch anytime, no restart) | Top bar + **Models** view |
+| **Auto (FREE) mode — default** | App picks an available free coding model per task and auto-switches to the next free model if one is busy/rate-limited/retired |
 | FREE models clearly badged, with pricing/provider status | **Models** view |
 | Test 1–3 models side by side (speed, cost, answer) | **Test & Compare** view |
 | Project folder picker | Top bar |

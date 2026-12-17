@@ -55,6 +55,7 @@ class AppService:
         self._last_run: dict | None = None
         self._session_id = ""
         self._session_key: tuple[str, str] | None = None
+        self._last_auto_spec: str | None = None  # last free model that worked (preferred)
         self._installing = False
 
         self._model_cache: dict | None = None
@@ -141,7 +142,8 @@ class AppService:
             self._messages.append(msg)
             return msg
 
-    _KNOWN_PROVIDERS = ("huggingface", "opencode", "openrouter")
+    _KNOWN_PROVIDERS = ("huggingface", "opencode", "openrouter", "auto")
+    AUTO_FREE_SPEC = "auto/free"  # sentinel: app auto-picks an available FREE model
 
     @classmethod
     def _model_key(cls, value: str) -> str:
@@ -157,6 +159,50 @@ class AppService:
     def _provider_of(cls, value: str) -> str:
         key = cls._model_key(value)
         return key.split("/", 1)[0] if "/" in key else "huggingface"
+
+    def resolve_auto_model(self, exclude: frozenset[str] | set[str] = frozenset()) -> ModelInfo | None:
+        """Pick the best currently-available FREE coding model for Auto mode.
+
+        Order: OpenCode built-in free (no key) → OpenRouter :free (needs
+        the free key) → Hugging Face FREE promos (needs the HF token).
+        Only tool-capable models qualify (OpenCode coding needs tools).
+        The last model that completed a run successfully is preferred, so
+        consecutive tasks stick with what works until it doesn't.
+        """
+        with self._lock:
+            cache = self._model_cache
+            hf_token, or_token = self._token, self._or_token
+            last = self._last_auto_spec
+        if cache is None:
+            self.list_models()
+            with self._lock:
+                cache = self._model_cache
+        if not cache:
+            return None
+        rank = {"opencode": 0, "openrouter": 1, "huggingface": 2}
+        candidates: list[ModelInfo] = []
+        for m in cache["models"]:
+            if not m.is_free or not m.supports_tools:
+                continue
+            if m.opencode_spec in exclude:
+                continue
+            if m.provider == "openrouter" and not or_token:
+                continue
+            if m.provider == "huggingface" and not hf_token:
+                continue
+            candidates.append(m)
+        if not candidates:
+            return None
+        # Stable sort by provider preference only: within a provider the
+        # catalogue order already encodes suitability (curated coding
+        # models first for OpenCode free; price/throughput for HF).
+        candidates.sort(key=lambda m: rank.get(m.provider, 3))
+        if last:
+            for i, m in enumerate(candidates):
+                if m.opencode_spec == last:
+                    candidates.insert(0, candidates.pop(i))
+                    break
+        return candidates[0]
 
     def _info(self) -> OpenCodeInfo:
         with self._lock:
@@ -203,7 +249,10 @@ class AppService:
                 "running": self._running,
                 "models_meta": models_meta,
                 "onboarding": {
-                    "token": self._token is not None or self._or_token is not None,
+                    # Step 1 is optional in Auto mode: built-in free models
+                    # need no key, so the step counts as satisfied then too.
+                    "token": (self._token is not None or self._or_token is not None
+                              or self._provider_of(settings_dict.get("hf_model") or "") in ("auto", "opencode")),
                     "model": bool(settings.hf_model),
                     "project": bool(settings.project_dir),
                     "opencode": info.found,
@@ -386,8 +435,10 @@ class AppService:
             self._model_cache = payload
             selected = self._model_key(self._settings_store.get().hf_model)
             specs = {m.opencode_spec for m in merged}
-        if selected not in specs and merged:
-            self._apply_model(merged[0].opencode_spec, configure=False)
+        if selected != self.AUTO_FREE_SPEC and selected not in specs:
+            # No (valid) explicit choice yet: default to Auto FREE mode so
+            # the app picks an available free model per task.
+            self._apply_model(self.AUTO_FREE_SPEC, configure=False)
         return self._models_payload(payload)
 
     def _models_payload(self, cache: dict, keep_ts: bool = False) -> dict:
@@ -426,7 +477,7 @@ class AppService:
         # Reject typos that aren't in the (possibly cached) catalogue.
         with self._lock:
             cache = self._model_cache
-        if cache:
+        if cache and spec != self.AUTO_FREE_SPEC:
             known = {m.opencode_spec for m in cache["models"]} | {m.id for m in cache["models"]}
             if spec not in known and (model_id or "").strip() not in known:
                 raise ServiceError(f"Unknown model '{model_id}'. Refresh the model list and try again.")
@@ -475,13 +526,23 @@ class AppService:
             or_token = self._or_token
         model_spec = self._model_key(settings.hf_model)
         provider = self._provider_of(model_spec)
+        auto_mode = provider == "auto"
+        effective_spec = model_spec
+        if auto_mode:
+            resolved = self.resolve_auto_model()
+            if resolved is None:
+                raise ServiceError(
+                    "Auto mode couldn't find any available FREE coding model right now. "
+                    "Check your connection (or add the free OpenRouter key in Settings), then try again.")
+            effective_spec = resolved.opencode_spec
+        eff_provider = self._provider_of(effective_spec) if effective_spec else provider
         # OpenCode's built-in free models need no token at all; Hugging
         # Face models need the saved HF token; OpenRouter models need a
         # (free) OpenRouter key.
-        if provider == "huggingface" and not token:
+        if eff_provider == "huggingface" and not token:
             raise ServiceError("Add your Hugging Face token in Settings first "
                                "(or pick an OpenCode FREE model, which needs no token).")
-        if provider == "openrouter" and not or_token:
+        if eff_provider == "openrouter" and not or_token:
             raise ServiceError("Add your free OpenRouter key in Settings first "
                                "(free at openrouter.ai/settings/keys, no card needed), "
                                "or pick an OpenCode FREE model.")
@@ -496,62 +557,93 @@ class AppService:
         info = self._require_opencode()
 
         with self._lock:
-            key = (settings.project_dir, model_spec)
-            if self._session_key != key:
-                self._session_key = key
-                self._session_id = ""
-            session_id = self._session_id
             self._run_id += 1
             run_id = self._run_id
             self._running = True
 
-        # Keep OpenCode's own credential/config in sync (best effort).
-        if provider == "huggingface":
-            for w in self._runner.ensure_auth(info, token):
-                self._append_activity("info", w)
-            bare_id = model_spec.split("/", 1)[1]
-            for w in self._runner.ensure_model_config(info, bare_id, settings.bill_to_org):
-                self._append_activity("info", w)
-        elif provider == "openrouter":
-            for w in self._runner.ensure_auth(info, or_token, provider="openrouter"):
-                self._append_activity("info", w)
-
         self._append_message("user", prompt)
+        if auto_mode:
+            self._append_activity(
+                "info",
+                f"Auto FREE mode: using {effective_spec} for this task "
+                "— if it is unavailable, the app switches to the next free model.")
         self._append_activity(
             "info",
-            f"Started OpenCode ({agent} agent) with {model_spec} in {settings.project_dir}")
+            f"Started OpenCode ({agent} agent) with {effective_spec} in {settings.project_dir}")
 
         def worker():
             result_reply = ""
+            result = None
+            attempts = 0
+            eff_spec = effective_spec
             try:
-                handle = self._runner.start(
-                    info, settings.project_dir, prompt,
-                    model_id=model_spec, agent=agent,
-                    session_id=session_id,
-                    token=token if provider == "huggingface" else "",
-                    auto_approve=settings.auto_approve,
-                    extra_env=({"OPENROUTER_API_KEY": or_token}
-                               if provider == "openrouter" and or_token else None),
-                    extra_secrets=[or_token] if provider == "openrouter" and or_token else None)
-                with self._lock:
-                    self._handle = handle
                 def _on_event(ev):
                     # Prose goes to the chat log; the Activity panel is
                     # reserved for tools/steps/errors so it stays readable.
                     if ev.kind != "text":
                         self._append_activity(ev.kind, ev.text, ev.tool)
 
-                result = handle.stream(_on_event)
-                with self._lock:
-                    if result.session_id:
-                        self._session_id = result.session_id
-                    self._last_run = {
-                        "run_id": run_id,
-                        "returncode": result.returncode,
-                        "tool_calls": result.tool_calls,
-                        "stopped": result.stopped,
-                        "session_id": result.session_id,
-                    }
+                excluded: set[str] = set()
+                while True:
+                    attempts += 1
+                    eff_provider = self._provider_of(eff_spec)
+                    with self._lock:
+                        skey = (settings.project_dir, eff_spec)
+                        if self._session_key != skey:
+                            self._session_key = skey
+                            self._session_id = ""
+                        cur_session = self._session_id
+                    # Keep OpenCode's credential/config in sync per attempt.
+                    if eff_provider == "huggingface":
+                        for w in self._runner.ensure_auth(info, token):
+                            self._append_activity("info", w)
+                        bare = eff_spec.split("/", 1)[1]
+                        for w in self._runner.ensure_model_config(info, bare, settings.bill_to_org):
+                            self._append_activity("info", w)
+                    elif eff_provider == "openrouter":
+                        for w in self._runner.ensure_auth(info, or_token, provider="openrouter"):
+                            self._append_activity("info", w)
+                    handle = self._runner.start(
+                        info, settings.project_dir, prompt,
+                        model_id=eff_spec, agent=agent,
+                        session_id=cur_session,
+                        token=token if eff_provider == "huggingface" else "",
+                        auto_approve=settings.auto_approve,
+                        extra_env=({"OPENROUTER_API_KEY": or_token}
+                                   if eff_provider == "openrouter" and or_token else None),
+                        extra_secrets=[or_token] if eff_provider == "openrouter" and or_token else None)
+                    with self._lock:
+                        self._handle = handle
+                    result = handle.stream(_on_event)
+                    with self._lock:
+                        if result.session_id:
+                            self._session_id = result.session_id
+                        self._last_run = {
+                            "run_id": run_id,
+                            "model": eff_spec,
+                            "attempts": attempts,
+                            "returncode": result.returncode,
+                            "tool_calls": result.tool_calls,
+                            "stopped": result.stopped,
+                            "session_id": result.session_id,
+                        }
+                    failed = (not result.stopped
+                              and result.returncode not in (0, None))
+                    if auto_mode and failed and attempts < 3:
+                        excluded.add(eff_spec)
+                        nxt = self.resolve_auto_model(exclude=excluded)
+                        if nxt is not None:
+                            self._append_activity(
+                                "error",
+                                f"{eff_spec} isn't available right now — switching to "
+                                f"FREE model {nxt.opencode_spec} and continuing.")
+                            eff_spec = nxt.opencode_spec
+                            continue
+                    break
+                if auto_mode and result is not None and not result.stopped \
+                        and result.returncode in (0, None):
+                    with self._lock:
+                        self._last_auto_spec = eff_spec
                 if result.reply:
                     result_reply = result.reply
                     self._append_message("assistant", result.reply)
@@ -562,6 +654,8 @@ class AppService:
                 elif result.returncode not in (0, None):
                     tail = "\n".join(result.tail[-3:])
                     msg = f"OpenCode ended with exit code {result.returncode}."
+                    if auto_mode and attempts > 1:
+                        msg += f" Auto mode tried {attempts} free models; all failed — try again shortly."
                     if tail:
                         msg += f"\n\nLast activity:\n{tail}"
                     if not result.reply:
@@ -575,7 +669,7 @@ class AppService:
                             "assistant",
                             "(OpenCode finished without a text reply — see the Activity panel.)")
             except Exception as exc:  # never leave the UI spinning forever
-                self._append_message("assistant", f"Something went wrong: {redact(str(exc), [token])}",
+                self._append_message("assistant", f"Something went wrong: {redact(str(exc), self._all_secrets())}",
                                      error=True)
                 self._append_activity("error", f"Run failed: {exc}")
             finally:

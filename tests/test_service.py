@@ -26,13 +26,15 @@ def wait_until(predicate, timeout=6.0):
 
 
 class ServiceFixture(unittest.TestCase):
-    def make_service(self, td, hf=None, lines=None, returncode=0, or_client=None):
+    def make_service(self, td, hf=None, lines=None, returncode=0, or_client=None,
+                     run_script=None):
         tmp = Path(td)
         project = tmp / "project"
         project.mkdir(exist_ok=True)
         exe = tmp / "opencode"
         exe.write_text("#!/bin/sh\n", encoding="utf-8")
-        factory = FakePopenFactory(lines=lines or [], returncode=returncode)
+        factory = FakePopenFactory(lines=lines or [], returncode=returncode,
+                                   run_script=run_script)
         service = AppService(
             settings_store=SettingsStore(data_dir=tmp),
             secret_store=MemorySecretStore(),
@@ -101,10 +103,10 @@ class TestModels(ServiceFixture):
             service, *_ = self.make_service(td)
             data = service.list_models()
             self.assertEqual(data["source"], "live")
-            # OpenCode's built-in free models lead the merged list and the
-            # default selection points at the first of them.
+            # Default selection is Auto FREE mode (app picks per task);
+            # OpenCode's built-in free models lead the merged list.
             self.assertEqual(service.get_status()["settings"]["hf_model"],
-                             "opencode/big-pickle")
+                             "auto/free")
             first = data["models"][0]
             self.assertEqual(first["provider"], "opencode")
             self.assertTrue(first["is_free"])
@@ -135,9 +137,9 @@ class TestModels(ServiceFixture):
             data = service.list_models()
             self.assertEqual(data["source"], "fallback")
             self.assertTrue(data["models"])
-            # OpenCode free models lead even the offline list
+            # Auto FREE mode is the default even on the offline list
             self.assertEqual(service.get_status()["settings"]["hf_model"],
-                             "opencode/big-pickle")
+                             "auto/free")
             self.assertTrue(any(m["id"] == "Qwen/Qwen2.5-Coder-32B-Instruct"
                                 for m in data["models"]))
 
@@ -253,6 +255,7 @@ class TestCodingRun(ServiceFixture):
             service, factory, project, _ = self.make_service(td, lines=[], returncode=3)
             service.save_token("hf_valid")
             service.list_models()
+            service.select_model("openai/gpt-oss-120b")  # explicit: no auto-retry
             service.select_project(str(project))
             service.start_task("Do it")
             self.assertTrue(wait_until(lambda: not service.poll()["running"]))
@@ -287,6 +290,64 @@ class TestCodingRun(ServiceFixture):
             run_cmd = factory.run_procs[-1].cmd
             self.assertIn("opencode/big-pickle", run_cmd)
             self.assertNotIn("HF_TOKEN", factory.kwargs[-1].get("env") or {})
+
+
+class TestAutoFreeMode(ServiceFixture):
+    def test_resolve_prefers_opencode_free_without_any_token(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            service.list_models()
+            resolved = service.resolve_auto_model()
+            self.assertIsNotNone(resolved)
+            self.assertEqual(resolved.provider, "opencode")
+            self.assertTrue(resolved.is_free)
+
+    def test_resolve_skips_openrouter_without_key_and_exclusions(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, *_ = self.make_service(td)
+            service.list_models()
+            # Exclude all opencode free models -> with no OR/HF token there
+            # is nothing left, even though OR free models are listed.
+            excluded = {m["opencode_spec"] for m in service.list_models()["models"]
+                        if m["provider"] == "opencode"}
+            self.assertIsNone(service.resolve_auto_model(exclude=excluded))
+            # With the free OR key saved, an OpenRouter model resolves.
+            service.save_openrouter_token("sk-or-x")
+            resolved = service.resolve_auto_model(exclude=excluded)
+            self.assertEqual(resolved.provider, "openrouter")
+
+    def test_auto_run_fails_over_to_next_free_model(self):
+        err_lines = ['{"type":"error","error":{"data":{"message":"429 rate limit exceeded"}}}']
+        with tempfile.TemporaryDirectory() as td:
+            service, factory, project, _ = self.make_service(
+                td, run_script=[(err_lines, 1), (RUN_LINES, 0)])
+            service.list_models()  # default: auto/free, no tokens saved
+            service.select_project(str(project))
+            service.start_task("Fix the bug")
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            self.assertEqual(len(factory.run_procs), 2)
+            cmds = [" ".join(p.cmd) for p in factory.run_procs]
+            self.assertIn("opencode/big-pickle", cmds[0])
+            self.assertIn("opencode/deepseek-v4.1-flash-free", cmds[1])
+            poll = service.poll()
+            texts = [m["text"] for m in poll["messages"] if m["role"] == "assistant"]
+            self.assertEqual(texts, ["Hello world"])
+            activity = " ".join(a["text"] for a in poll["activity"])
+            self.assertIn("Auto FREE mode", activity)
+            self.assertIn("switching to FREE model", activity)
+            self.assertEqual(service._last_run["attempts"], 2)
+
+    def test_explicit_model_does_not_fail_over(self):
+        err_lines = ['{"type":"error","error":{"data":{"message":"503 unavailable"}}}']
+        with tempfile.TemporaryDirectory() as td:
+            service, factory, project, _ = self.make_service(
+                td, run_script=[(err_lines, 1), (RUN_LINES, 0)])
+            service.list_models()
+            service.select_model("opencode/big-pickle")  # explicit pick
+            service.select_project(str(project))
+            service.start_task("Fix the bug")
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            self.assertEqual(len(factory.run_procs), 1)
 
 
 class TestTestAndCompare(ServiceFixture):

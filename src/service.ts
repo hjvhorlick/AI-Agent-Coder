@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as fallbackModels from "./fallbackModels.js";
 import { HFClient, HFError, ModelInfo } from "./hfClient.js";
+import { pickFolderDialog } from "./folderPicker.js";
 import { findOpencode, OpenCodeInfo, OpenCodeRunner, whichExecutable } from "./opencodeRunner.js";
 import { OpenRouterClient } from "./openrouterClient.js";
 import { PreviewRunner, PreviewStatus } from "./previewRunner.js";
@@ -247,7 +248,7 @@ export class AppService {
       }
       if (!info.found) {
         throw new ServiceError(
-          "OpenCode was not found on this server. Open Settings → OpenCode to install it or set its path (note: Test & Compare works directly without OpenCode)."
+          "The AI engine (OpenCode) isn't installed yet. Click “Install the AI engine” in the setup guide above the chat (or in Settings), wait for it to finish, then send your message again."
         );
       }
     }
@@ -582,32 +583,17 @@ export class AppService {
     return { ok: true, project_dir: resolved };
   }
 
-  pickSandboxWorkspace() {
-    const wsDir = path.resolve(process.cwd(), "workspace");
-    if (!fs.existsSync(wsDir)) {
-      fs.mkdirSync(wsDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(wsDir, "index.html"),
-        `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>Workspace Preview</title>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 40px auto; max-width: 640px; padding: 0 20px; color: #17202b; }
-    h1 { color: #4f46e5; }
-  </style>
-</head>
-<body>
-  <h1>Project Workspace Ready</h1>
-  <p>Edit files in <code>workspace/</code> or select any project folder path in the top bar.</p>
-</body>
-</html>
-`,
-        "utf-8"
-      );
+  pickProjectFolder() {
+    if (process.platform !== "win32") {
+      return {
+        ok: false,
+        needs_path: true,
+        error: "The folder picker isn't available on this system — paste the project folder path instead.",
+      };
     }
-    return this.selectProject(wsDir);
+    const picked = pickFolderDialog();
+    if (!picked) return { ok: false, cancelled: true };
+    return this.selectProject(picked);
   }
 
   private projectRoot(): string {
@@ -668,6 +654,10 @@ export class AppService {
     const target = path.resolve(root, relPath || "");
     if (target !== root && !target.startsWith(root + path.sep)) {
       throw new ServiceError("That file is outside the project folder.");
+    }
+    const base = path.basename(target);
+    if (base === ".env" || base.startsWith(".env.")) {
+      throw new ServiceError("That file is hidden because it may contain secrets.");
     }
     let stat: fs.Stats;
     try {

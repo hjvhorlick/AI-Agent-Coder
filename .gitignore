@@ -9,4 +9,8 @@ build/
 # Local app data (settings/secrets) must never be committed
 settings.json
 hf-token.*
+openrouter.txt
 coverage/
+
+# Node / TypeScript build output
+node_modules/

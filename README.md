@@ -8,48 +8,42 @@ You pick a model, pick a project folder, describe what you want. The app drives
 OpenCode for you — **no terminal required**, and **no AI runs on your computer**
 (models run remotely on Hugging Face, so no GPU is needed).
 
-![Onboarding: token → model → project, then describe the work](https://img.shields.io/badge/Windows-10%2F11-2563eb) ![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab) ![OpenCode](https://img.shields.io/badge/engine-OpenCode-111827) ![Models](https://img.shields.io/badge/models-Hugging_Face_inference-ff9d00)
+![Onboarding: token → model → project, then describe the work](https://img.shields.io/badge/Windows-10%2F11-2563eb) ![Node.js](https://img.shields.io/badge/Node.js-LTS-339933) ![OpenCode](https://img.shields.io/badge/engine-OpenCode-111827) ![Models](https://img.shields.io/badge/models-Hugging_Face_inference-ff9d00)
 
 ## Quick start (Windows)
 
-### Option A — build the app (recommended)
+### Just double-click `run.bat`
 
-1. Install **Python 3.10+** from [python.org](https://www.python.org/downloads/)
-   (tick **“Add python.exe to PATH”** during setup).
-2. Double-click **`build_windows.bat`**.
-   It creates `dist\AICodingAssistant\AICodingAssistant.exe` and adds
-   **“AI Coding Assistant”** shortcuts to your Desktop and Start Menu.
-3. Launch it from the shortcut.
+1. Install **Node.js LTS** from [nodejs.org](https://nodejs.org/en/download) if you
+   haven't already (`run.bat` opens that page for you if it's missing).
+2. Double-click **`run.bat`** in the app folder. First run downloads the app's
+   components and builds it (one moment); then your browser opens automatically.
+   Keep the black window open while you use the app — close it to stop.
+   **No terminal commands to type, ever.**
 
-### Option B — run from source
+### The workflow (the in-app guide walks you through it)
 
-Double-click **`run.bat`** instead. It sets itself up on first run and opens the
-app window. (If Python is missing it tells you where to get it.)
+1. **Choose your project folder** — click **📁 Choose folder…** (top left) and pick
+   it in the Windows dialog.
+2. **Install the AI engine** — if Step 2 of the guide (above the chat) is unticked,
+   click **Install for me**. One click; progress shows in “What the AI is doing”.
+3. **Tell the AI what you want** in the big chat box and press **Send** — or tap a
+   suggestion chip like “Test my app & fix problems”. The AI edits files, runs
+   commands and tests your app itself. **Auto (FREE) mode** is on by default, so a
+   free model is picked for you — no key needed to start.
+4. **Check the result** — click **▶ Run my app** to see it live in the Preview tab,
+   and browse your files on the left.
 
-### Then, in the app
+Optional, in the **⚙ Settings** drawer (top right):
 
-The main screen is your workspace: project files on the left, code/preview in
-the middle, coding chat on the right — settings are tucked away in the drawer
-(top right). You can start coding straight away: **Auto (FREE) mode** is on by
-default and picks an available free model for each task, no key needed.
-
-1. **Choose a project folder** (top bar). The file explorer fills in on the left.
-2. Describe the work in the chat and press **Send**. Watch the Activity strip
-   (bottom) to see every file OpenCode reads or edits and every command it runs.
-3. Click **▶ Preview** to run your app — its dev server, or the static site —
-   in the Preview tab while you work.
-
-Optional, in the **⚙ Settings** drawer:
-
-- **Hugging Face token** — only needed for Hugging Face models. Create a free
-  token at
+- **OpenRouter key** — a free key (no card) that unlocks more FREE models behind
+  Auto mode.
+- **Hugging Face token** — only needed if you pick a specific HF model in
+  **Models**. Create a free token at
   [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained)
-  with the **“Make calls to Inference Providers”** permission, paste it in,
-  and click **Save & verify**.
-- **OpenRouter key** — unlocks OpenRouter `:free` models (free key, no card).
-- If the app says OpenCode isn’t found, use **Install OpenCode via npm**
-  (needs [Node.js LTS](https://nodejs.org)), or install it yourself with
-  `npm install -g opencode-ai` and click **Detect**.
+  with the **“Make calls to Inference Providers”** permission, paste it in, and
+  click **Save & test**. Tokens are encrypted with Windows DPAPI and never shown
+  again.
 
 ## What you get
 
@@ -65,7 +59,7 @@ Optional, in the **⚙ Settings** drawer:
 | Project folder picker | Top bar |
 | Coding via OpenCode (read/edit files, run commands, install deps, fix errors) | **Build** agent |
 | Read-only advice mode | **Plan** agent |
-| Live Activity feed of everything the agent does | Collapsible strip at the bottom |
+| “What the AI is doing” feed — every file/action in plain English | Collapsible strip at the bottom |
 | Secure token saving (Windows DPAPI) | **Settings** drawer |
 
 ## How it works

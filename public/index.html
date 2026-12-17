@@ -5,33 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Coding Assistant</title>
 <meta name="description" content="Chat-driven coding workspace powered by OpenCode, Hugging Face Inference Providers, and OpenRouter.">
-<meta property="og:title" content="AI Coding Assistant">
-<meta property="og:description" content="Chat-driven coding workspace powered by OpenCode, Hugging Face Inference Providers, and OpenRouter.">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <div class="app">
-  <!-- ================= TOP BAR (slim) ================= -->
+  <!-- ================= TOP BAR ================= -->
   <header class="topbar">
-    <button id="toggleFilesBtn" class="icon-btn" type="button" title="Toggle file explorer">☰</button>
+    <button id="toggleFilesBtn" class="icon-btn" type="button" title="Show/hide the files panel">☰</button>
     <div class="brand-mini"><span class="brand-mark">◈</span><span class="brand-name">AI Coding Assistant</span></div>
-    <span class="inline project-box">
-      <input id="projectPath" type="text" placeholder="Choose a project folder…" aria-label="Project folder path">
-      <button id="browseProjectBtn" class="btn secondary small" type="button">Browse…</button>
+    <span class="folder-box" title="Your project folder">
+      <span class="folder-icon">📁</span>
+      <span id="folderName" class="folder-name">No folder chosen yet</span>
+      <button id="browseProjectBtn" class="btn secondary small" type="button">Choose folder…</button>
     </span>
-    <select id="modelSelect" class="model-select" aria-label="Model" title="Auto (FREE) picks an available free model for you"></select>
-    <button id="refreshModelsBtn" class="btn secondary small" type="button" title="Refresh model list">↻</button>
-    <select id="agentSelect" class="agent-select" aria-label="OpenCode agent" title="Build edits code · Plan is read-only">
-      <option value="build">Build</option>
-      <option value="plan">Plan</option>
-    </select>
+    <button id="modelPill" class="chip model-pill" type="button" title="Which AI model is used — click to change">🤖 Auto FREE</button>
     <span class="spacer"></span>
     <button id="setupChip" class="chip warn" type="button" hidden></button>
-    <button id="topPreviewBtn" class="btn primary small" type="button">▶ Preview</button>
+    <button id="topPreviewBtn" class="btn primary small" type="button">▶ Run my app</button>
     <button class="btn secondary small" type="button" data-open-drawer="models">Models</button>
     <button class="btn secondary small" type="button" data-open-drawer="compare">Compare</button>
     <button class="btn secondary small" type="button" data-open-drawer="settings">⚙ Settings</button>
-    <button id="toggleChatBtn" class="icon-btn" type="button" title="Toggle chat panel">💬</button>
+    <button id="toggleChatBtn" class="icon-btn" type="button" title="Show/hide the AI chat">💬</button>
   </header>
 
   <!-- ================= WORKSPACE ================= -->
@@ -39,11 +33,18 @@
     <!-- Files -->
     <aside class="panel files-panel" id="filesPanel">
       <div class="panel-head">
-        <strong>Files</strong>
-        <button id="refreshTreeBtn" class="btn ghost small" type="button" title="Refresh file list">↻</button>
+        <strong>Your project files</strong>
+        <button id="refreshTreeBtn" class="btn ghost small" type="button" title="Refresh the file list">↻</button>
       </div>
       <div id="fileTree" class="tree">
-        <p class="muted small pad">Choose a project folder to see its files here.</p>
+        <p class="muted small pad">Choose a project folder and your files will appear here.</p>
+      </div>
+      <div class="files-foot">
+        <label class="tiny-label" for="pathPasteInput">Or paste a folder path:</label>
+        <span class="inline">
+          <input id="pathPasteInput" type="text" placeholder="e.g. C:\Users\you\my-app" autocomplete="off" spellcheck="false">
+          <button id="applyPathBtn" class="btn secondary small" type="button">Use</button>
+        </span>
       </div>
     </aside>
     <div class="resize-handle" id="handleLeft" title="Drag to resize"></div>
@@ -51,29 +52,32 @@
     <!-- Center: code / preview -->
     <main class="panel center-panel">
       <div class="tabs" role="tablist">
-        <button class="tab active" id="tabCodeBtn" type="button" data-tab="code">Code</button>
-        <button class="tab" id="tabPreviewBtn" type="button" data-tab="preview">Preview <span id="previewDot" class="dot" hidden></span></button>
+        <button class="tab active" id="tabCodeBtn" type="button" data-tab="code">📄 Code</button>
+        <button class="tab" id="tabPreviewBtn" type="button" data-tab="preview">▶ Preview <span id="previewDot" class="dot" hidden></span></button>
         <span class="spacer"></span>
         <span id="codeTitle" class="hint"></span>
       </div>
       <section id="codePane" class="tab-pane">
         <div id="codePlaceholder" class="placeholder">
           <div class="placeholder-icon">🗂️</div>
-          <p>Pick a file on the left to view its code.<br>Ask the AI in the chat panel and watch your project change here.</p>
+          <p><strong>Click any file on the left</strong> to see its code here.<br>
+          When you ask the AI to change something, the updated file opens here automatically.</p>
         </div>
         <div id="codeContent" class="code-view" hidden></div>
       </section>
       <section id="previewPane" class="tab-pane" hidden>
         <div class="preview-toolbar">
-          <button id="startStopPreviewBtn" class="btn primary small" type="button">▶ Start preview</button>
-          <span id="previewState" class="hint">Not running</span>
+          <button id="startStopPreviewBtn" class="btn primary small" type="button">▶ Run my app</button>
+          <span id="previewState" class="hint">Not running yet</span>
           <span class="spacer"></span>
-          <button id="refreshPreviewBtn" class="btn secondary small" type="button" title="Reload preview">↻</button>
+          <button id="refreshPreviewBtn" class="btn secondary small" type="button" title="Reload the preview">↻ Reload</button>
         </div>
         <div id="previewPlaceholder" class="placeholder">
           <div class="placeholder-icon">🚀</div>
-          <p>See your app live here.<br>Works with a plain <code>index.html</code> project or an npm <code>dev</code> script.</p>
-          <button class="btn primary small" type="button" id="previewStartBtn2">▶ Start preview</button>
+          <p><strong>See your app live, right here.</strong><br>
+          This starts your project (a website with an <code>index.html</code>, or an app with an npm <code>dev</code> script)
+          so you can click around and check that everything works.</p>
+          <button class="btn primary small" type="button" id="previewStartBtn2">▶ Run my app</button>
         </div>
         <iframe id="previewFrame" title="Live preview of your project" hidden></iframe>
         <div id="previewLog" class="preview-log" hidden></div>
@@ -83,41 +87,64 @@
 
     <!-- Chat -->
     <aside class="panel chat-panel" id="chatPanel">
-      <div class="panel-head"><strong>Chat</strong><span id="runSpinner" class="spinner" hidden></span></div>
+      <div class="panel-head chat-head">
+        <strong>💬 AI Chat</strong>
+        <span id="runSpinner" class="spinner" hidden></span>
+        <select id="agentSelect" class="agent-select" aria-label="What the AI may do" title="Build: the AI can edit files and run commands. Plan: it only reads and advises.">
+          <option value="build">✏️ Build — can edit files</option>
+          <option value="plan">👀 Plan — advice only</option>
+        </select>
+      </div>
+
+      <div id="setupGuide" class="setup-guide" hidden>
+        <div class="guide-head">
+          <strong>👋 Quick setup</strong>
+          <button id="guideDismiss" class="btn ghost small" type="button" title="Hide this guide">✕</button>
+        </div>
+        <div id="guideSteps"></div>
+      </div>
+
       <div id="messages" class="messages" aria-live="polite">
         <div class="empty-state" id="emptyState">
-          <div class="empty-icon">💬</div>
-          <h3>What should we build?</h3>
-          <p>Describe it — the agent edits your files, runs commands, tests, and fixes problems itself.</p>
+          <div class="empty-icon">🤖</div>
+          <h3>Tell me what to build</h3>
+          <p class="workflow-mini">
+            <strong>1.</strong> Pick a project folder (top left)<br>
+            <strong>2.</strong> Describe your idea in the box below<br>
+            <strong>3.</strong> I edit the files, run your app and fix problems — watch “What the AI is doing” at the bottom
+          </p>
+          <p class="muted small">No terminal, no commands to type. Just talk to the AI.</p>
         </div>
       </div>
-      <div class="composer">
+
+      <div class="composer" id="composer">
         <div class="quick-chips">
           <button class="chip" type="button" data-quick="Start the app preview, run the project's tests or build, fix any errors you find, and check again until it runs cleanly. Report what you fixed.">🧪 Test my app &amp; fix problems</button>
-          <button class="chip" type="button" data-quick="Improve the user interface: make it cleaner, more modern and easier to use. Keep everything working.">✨ Improve UI</button>
-          <button class="chip" type="button" data-quick="Review the project for bugs and errors, fix them, and run the tests to confirm everything passes.">🐛 Fix errors</button>
+          <button class="chip" type="button" data-quick="Improve the user interface: make it cleaner, more modern and easier to use. Keep everything working.">✨ Make it look better</button>
+          <button class="chip" type="button" data-quick="Review the project for bugs and errors, fix them, and run the tests to confirm everything passes.">🐛 Find &amp; fix errors</button>
+          <button class="chip" type="button" data-quick="Explain in plain English what this project is, what each main file does, and how to run it. Suggest what we could build next.">❓ Explain this project</button>
         </div>
-        <textarea id="promptInput" rows="3" placeholder="Describe the coding task… (Enter to send)"></textarea>
+        <textarea id="promptInput" rows="3" placeholder="Tell the AI what to build, change or fix…&#10;Example: “Make a to-do list app with a dark theme”&#10;(Enter = send · Shift+Enter = new line)"></textarea>
         <div class="composer-row">
-          <span id="composerHint" class="hint">Choose a project folder to begin.</span>
+          <span id="composerHint" class="hint">Loading…</span>
           <span class="inline">
             <button id="stopBtn" class="btn danger small" type="button" hidden>■ Stop</button>
-            <button id="sendBtn" class="btn primary small" type="button">Send ➤</button>
+            <button id="sendBtn" class="btn primary" type="button">Send ➤</button>
           </span>
         </div>
       </div>
     </aside>
   </div>
 
-  <!-- ================= ACTIVITY / TERMINAL STRIP ================= -->
+  <!-- ================= WHAT THE AI IS DOING ================= -->
   <footer class="activity-strip" id="activityStrip">
     <button class="strip-head" id="activityToggle" type="button">
-      <span id="activityChevron">▾</span> Activity &amp; terminal
+      <span id="activityChevron">▾</span> What the AI is doing
       <span class="spacer"></span>
-      <span id="clearActivityBtn" class="btn ghost small" role="button" tabindex="0">Clear</span>
+      <span id="clearActivityBtn" class="btn ghost small" role="button" tabindex="0">Clear list</span>
     </button>
     <div id="activityList" class="activity-list">
-      <p class="muted small">Agent activity and preview logs will appear here.</p>
+      <p class="muted small">Every file the AI opens, changes and runs will be listed here, in plain English.</p>
     </div>
   </footer>
 </div>
@@ -135,11 +162,13 @@
   </div>
 
   <section id="view-models" class="drawer-view" hidden>
-    <div class="card banner">
-      <strong>🆓 Free models are listed first.</strong>
-      <span id="freeExplainer">A green <span class="badge free">FREE</span> badge means at least one live
-      provider currently charges $0 for that model. Free badges come and go as providers run promotions —
-      check the price before big jobs.</span>
+    <div class="card banner auto-card">
+      <div>
+        <strong>🤖 Auto (FREE) — recommended</strong>
+        <p class="muted small">The app picks a free AI model that works right now, and quietly switches to another free one if a model is busy.
+        You never have to hunt for models — just code.</p>
+      </div>
+      <button id="useAutoBtn" class="btn primary small" type="button">Use Auto (FREE)</button>
     </div>
     <div class="card">
       <div class="toolbar">
@@ -153,6 +182,7 @@
         <button id="refreshModelsBtn2" class="btn secondary small" type="button">↻ Refresh list</button>
         <span id="modelsMeta" class="hint"></span>
       </div>
+      <div id="freeExplainer" class="muted small explainer"></div>
       <div id="modelsError" class="alert warn" hidden></div>
       <div id="modelCards" class="model-cards"></div>
     </div>
@@ -160,13 +190,13 @@
 
   <section id="view-compare" class="drawer-view" hidden>
     <div class="card">
-      <h2>Test &amp; compare models</h2>
-      <p class="muted">Ask the same question to 1–3 models directly and compare speed, cost and answers.
-      Plain chat test — no files are touched, and it does <em>not</em> use OpenCode.</p>
-      <label class="field"><span>Test prompt</span>
+      <h2>⚖️ Test &amp; compare AI models</h2>
+      <p class="muted">Ask the same question to 1–3 models and see which answers best and fastest.
+      This is a safe side-test — no files are touched, and it works even before the AI engine is installed.</p>
+      <label class="field"><span>Your test question</span>
         <textarea id="comparePrompt" rows="3">Write a Python function that returns the nth Fibonacci number, with a docstring and one example.</textarea>
       </label>
-      <label class="field"><span>Models to test (pick up to 3 — Ctrl/Cmd-click)</span>
+      <label class="field"><span>Models to test (pick up to 3 — hold Ctrl/Cmd and click)</span>
         <select id="comparePicker" multiple size="7" aria-label="Models to compare"></select>
       </label>
       <div class="row">
@@ -179,69 +209,77 @@
 
   <section id="view-settings" class="drawer-view" hidden>
     <div class="card status-card">
+      <h2>Your setup at a glance</h2>
       <div class="side-row"><span id="dotModels" class="dot"></span><span id="sideModels">Models: not loaded yet</span></div>
-      <div class="side-row"><span id="dotOpenCode" class="dot"></span><span id="sideOpenCode">OpenCode: checking…</span></div>
-    </div>
-    <div class="card">
-      <h2>Hugging Face token <span class="muted small">(optional — only for HF models)</span></h2>
-      <p class="row-status"><span id="dotToken2" class="dot"></span><span id="tokenStatus">No token saved.</span></p>
-      <p class="muted">Create a free token at
-        <a href="https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained" target="_blank" rel="noopener noreferrer">huggingface.co/settings/tokens</a>
-        with the <strong>“Make calls to Inference Providers”</strong> permission, then paste it here.</p>
-      <label class="field"><span>Token</span>
-        <span class="inline">
-          <input id="tokenInput" type="password" placeholder="hf_…" autocomplete="off" spellcheck="false">
-          <button id="saveTokenBtn" class="btn primary small" type="button">Save &amp; verify</button>
-        </span>
-      </label>
-      <p class="muted small">Token not working? <strong>401/403</strong> = wrong token type or missing permission —
-      recreate it as fine-grained and paste it with no extra spaces. <strong>402</strong> later means the token works
-      but the account has no inference credit — pick a FREE model or add credits. “Couldn't verify” means this
-      device couldn't reach huggingface.co; the token is still saved.</p>
-      <div class="row">
-        <button id="validateTokenBtn" class="btn secondary small" type="button">Test saved token</button>
-        <button id="removeTokenBtn" class="btn danger-ghost small" type="button">Remove token</button>
-      </div>
-      <p class="muted small" id="tokenStorageNote">🔒 Stored securely on this server, never shown again.</p>
+      <div class="side-row"><span id="dotOpenCode" class="dot"></span><span id="sideOpenCode">AI engine: checking…</span></div>
     </div>
 
     <div class="card">
-      <h2>OpenRouter free models <span class="badge free">FREE key</span></h2>
+      <h2>🤖 AI engine <span class="muted small">(does the coding work)</span></h2>
+      <p class="row-status"><span id="dotOpenCode2" class="dot"></span><span id="opencodeStatus">Checking…</span></p>
+      <p class="muted">The AI engine (OpenCode) is what actually reads and edits your files. The app drives it for you —
+      <strong>you never need a terminal</strong>. If it's missing, install it with one click:</p>
+      <div class="row">
+        <button id="installOpenCodeBtn" class="btn primary small" type="button">Install the AI engine for me</button>
+        <span id="opencodeHint" class="hint"></span>
+      </div>
+      <details class="advanced">
+        <summary>Advanced: choose the OpenCode location yourself</summary>
+        <label class="field"><span>OpenCode path (leave empty to auto-detect)</span>
+          <span class="inline">
+            <input id="opencodePathInput" type="text" placeholder="Leave empty to auto-detect" autocomplete="off" spellcheck="false">
+            <button id="detectOpenCodeBtn" class="btn secondary small" type="button">Detect</button>
+          </span>
+        </label>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>🆓 More free models <span class="badge free">optional</span></h2>
+      <p class="muted">Auto mode already uses free models with **no key at all**. Adding this free OpenRouter key simply unlocks
+      a much bigger pool of free models behind it (no credit card needed, about 50 uses per day).</p>
       <p class="row-status"><span id="dotOrToken" class="dot"></span><span id="orTokenStatus">No OpenRouter key saved.</span></p>
-      <p class="muted">Models ending in <code>:free</code> are genuinely $0. Create a free key (no card) at
-        <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">openrouter.ai/settings/keys</a>,
-        then paste it here. Free accounts: 50 requests/day.</p>
+      <p class="muted small">Get a free key at <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">openrouter.ai/settings/keys</a>, then paste it here:</p>
       <label class="field"><span>OpenRouter API key</span>
         <span class="inline">
           <input id="orTokenInput" type="password" placeholder="sk-or-…" autocomplete="off" spellcheck="false">
-          <button id="saveOrTokenBtn" class="btn primary small" type="button">Save &amp; verify</button>
+          <button id="saveOrTokenBtn" class="btn primary small" type="button">Save &amp; test</button>
         </span>
       </label>
       <div class="row">
         <button id="validateOrTokenBtn" class="btn secondary small" type="button">Test saved key</button>
         <button id="removeOrTokenBtn" class="btn danger-ghost small" type="button">Remove key</button>
       </div>
+      <p class="muted small" id="orStorageNote">🔒 Saved on this computer, never shown again.</p>
     </div>
 
     <div class="card">
-      <h2>OpenCode coding engine</h2>
-      <p class="row-status"><span id="dotOpenCode2" class="dot"></span><span id="opencodeStatus">Checking…</span></p>
-      <p class="muted">The app drives OpenCode for you — no terminal needed. Missing? Install here (needs Node.js)
-      or run <code>npm install -g opencode-ai</code> yourself, then Detect.</p>
-      <label class="field"><span>OpenCode path (optional override)</span>
+      <h2>🔑 Hugging Face token <span class="muted small">(optional — only for HF models)</span></h2>
+      <p class="muted">You only need this if you pick a specific Hugging Face model from the Models list.
+      Auto (FREE) mode does not need it.</p>
+      <p class="row-status"><span id="dotToken2" class="dot"></span><span id="tokenStatus">No token saved.</span></p>
+      <p class="muted small">Create a free token at
+        <a href="https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained" target="_blank" rel="noopener noreferrer">huggingface.co/settings/tokens</a>
+        with the <strong>“Make calls to Inference Providers”</strong> permission, then paste it here.</p>
+      <label class="field"><span>Token</span>
         <span class="inline">
-          <input id="opencodePathInput" type="text" placeholder="Leave empty to auto-detect">
-          <button id="detectOpenCodeBtn" class="btn secondary small" type="button">Detect</button>
+          <input id="tokenInput" type="password" placeholder="hf_…" autocomplete="off" spellcheck="false">
+          <button id="saveTokenBtn" class="btn primary small" type="button">Save &amp; test</button>
         </span>
       </label>
+      <p class="muted small">Token not working? <strong>401/403</strong> = wrong token type or missing permission — recreate it as
+      fine-grained and paste it with no extra spaces. <strong>402</strong> later means the token works but the account has no
+      inference credit — pick a FREE model instead. “Couldn't verify” means this device couldn't reach huggingface.co;
+      the token is still saved.</p>
       <div class="row">
-        <button id="installOpenCodeBtn" class="btn primary small" type="button">Install OpenCode via npm</button>
-        <span id="opencodeHint" class="hint"></span>
+        <button id="validateTokenBtn" class="btn secondary small" type="button">Test saved token</button>
+        <button id="removeTokenBtn" class="btn danger-ghost small" type="button">Remove token</button>
       </div>
+      <p class="muted small" id="tokenStorageNote">🔒 Saved on this computer, never shown again.</p>
     </div>
 
     <div class="card">
-      <h2>Free models, credits &amp; pricing</h2>
+      <h2>💡 How free models &amp; pricing work</h2>
       <ul class="info-list">
         <li><strong>Auto (FREE)</strong> — the app picks an available free coding model per task and switches automatically if it's busy. You never need to hunt for models.</li>
         <li><span class="badge free">FREE</span> = $0 right now on at least one provider (promotions can end).</li>
@@ -253,13 +291,16 @@
 
     <div class="card">
       <h2>Preferences</h2>
-      <label class="field"><span>Bill HF usage to my organisation (optional)</span>
-        <input id="billToInput" type="text" placeholder="organisation-name">
-      </label>
       <label class="check">
         <input id="autoApproveInput" type="checkbox">
-        <span>Auto-approve OpenCode permission prompts <span class="muted">(faster runs — only on projects you trust; version-control your work)</span></span>
+        <span>Let the AI work without asking permission every time <span class="muted">(recommended for your own projects — much faster. Only keep this on for folders you trust, and keep your work backed up / version-controlled.)</span></span>
       </label>
+      <details class="advanced">
+        <summary>Advanced: bill Hugging Face usage to my organisation</summary>
+        <label class="field"><span>Organisation name (optional)</span>
+          <input id="billToInput" type="text" placeholder="organisation-name" autocomplete="off" spellcheck="false">
+        </label>
+      </details>
       <div class="row"><button id="savePrefsBtn" class="btn secondary small" type="button">Save preferences</button></div>
     </div>
   </section>

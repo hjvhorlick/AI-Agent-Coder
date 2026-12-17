@@ -1,5 +1,5 @@
 "use strict";
-/* AI Coding Assistant — workspace frontend. Plain JS, loopback API only. */
+/* AI Coding Assistant — friendly workspace frontend. Plain JS, loopback API only. */
 
 const $ = (id) => document.getElementById(id);
 const API_KEY = (() => {
@@ -20,6 +20,8 @@ let state = {
   compareBusy: false,
   currentFile: "",
   previewState: "idle",
+  installing: false,
+  guideDismissed: false,
 };
 
 async function api(path, opts = {}) {
@@ -45,7 +47,7 @@ function toast(message, kind = "") {
   el.className = "toast" + (kind ? " " + kind : "");
   el.textContent = message;
   $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), kind === "error" ? 9000 : 5000);
+  setTimeout(() => el.remove(), kind === "error" ? 10000 : 6000);
 }
 
 const esc = (s) => String(s ?? "")
@@ -72,6 +74,17 @@ function fmtCost(usd) {
 function fmtTime(ts) {
   if (!ts) return "";
   return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function baseName(p) {
+  if (!p) return "";
+  const parts = String(p).split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : String(p);
+}
+function shortModel(spec) {
+  if (!spec) return "Auto (FREE)";
+  if (spec === "auto/free") return "🤖 Auto FREE";
+  const bare = spec.includes("/") ? spec.split("/").slice(1).join("/") : spec;
+  return bare || spec;
 }
 
 /* Tiny safe markdown subset for assistant replies (input HTML-escaped first). */
@@ -115,6 +128,7 @@ document.querySelectorAll("[data-drawer-tab]").forEach((b) =>
   b.addEventListener("click", () => openDrawer(b.dataset.drawerTab)));
 $("drawerClose").addEventListener("click", closeDrawer);
 $("drawerBackdrop").addEventListener("click", closeDrawer);
+$("modelPill").addEventListener("click", () => openDrawer("models"));
 
 /* ---------------- center tabs: Code / Preview ---------------- */
 function switchTab(name) {
@@ -128,7 +142,7 @@ $("tabPreviewBtn").addEventListener("click", () => switchTab("preview"));
 
 /* ---------------- collapsible + resizable panels ---------------- */
 const ws = $("workspace");
-let leftW = 240, rightW = 360;
+let leftW = 250, rightW = 380;
 function applyWidths() {
   ws.style.setProperty("--leftw", leftW + "px");
   ws.style.setProperty("--rightw", rightW + "px");
@@ -136,12 +150,12 @@ function applyWidths() {
 function togglePanel(which) {
   if (which === "left") {
     const hidden = leftW === 0;
-    leftW = hidden ? 240 : 0;
+    leftW = hidden ? 250 : 0;
     $("filesPanel").style.display = hidden ? "" : "none";
     $("handleLeft").style.display = hidden ? "" : "none";
   } else {
     const hidden = rightW === 0;
-    rightW = hidden ? 360 : 0;
+    rightW = hidden ? 380 : 0;
     $("chatPanel").style.display = hidden ? "" : "none";
     $("handleRight").style.display = hidden ? "" : "none";
   }
@@ -158,9 +172,9 @@ function initResize(handleId, side) {
     const move = (ev) => {
       const rect = ws.getBoundingClientRect();
       if (side === "left") {
-        leftW = Math.min(420, Math.max(170, ev.clientX - rect.left));
+        leftW = Math.min(440, Math.max(180, ev.clientX - rect.left));
       } else {
-        rightW = Math.min(560, Math.max(280, rect.right - ev.clientX));
+        rightW = Math.min(580, Math.max(300, rect.right - ev.clientX));
       }
       applyWidths();
     };
@@ -189,80 +203,144 @@ $("clearActivityBtn").addEventListener("click", (e) => {
   $("activityList").innerHTML = '<p class="muted small">Cleared.</p>';
 });
 
-/* ---------------- status ---------------- */
+/* ---------------- status + setup guide ---------------- */
 function setDot(el, cls) { if (el) el.className = "dot" + (cls ? " " + cls : ""); }
 
-function renderStatus(st) {
-  state.status = st;
+function essentialDone(st) {
   const s = st.settings;
-  setDot($("dotToken2"), st.has_token ? "ok" : "bad");
-  $("tokenStatus").textContent = st.has_token
-    ? `Token saved securely (${st.token_storage}).` : "No HF token saved.";
-  if ($("dotOrToken")) {
-    setDot($("dotOrToken"), st.has_openrouter_token ? "ok" : "");
-    $("orTokenStatus").textContent = st.has_openrouter_token
-      ? "OpenRouter key saved — its FREE models are unlocked."
-      : "No OpenRouter key saved (only needed for OpenRouter :free models).";
-  }
-  const oc = st.opencode;
-  setDot($("dotOpenCode"), oc.pending ? "warn" : oc.found ? "ok" : "bad");
-  $("sideOpenCode").textContent = oc.pending ? "OpenCode: checking…"
-    : oc.found ? `OpenCode ${oc.version || ""}`.trim() : "OpenCode not found";
-  setDot($("dotOpenCode2"), oc.pending ? "warn" : oc.found ? "ok" : "bad");
-  $("opencodeStatus").textContent = oc.pending ? "Checking for OpenCode…"
-    : oc.found ? `OpenCode ${oc.version} found at ${oc.path}` : "OpenCode not found on this computer.";
-  if ($("installOpenCodeBtn")) {
-    $("installOpenCodeBtn").disabled = st.opencode_installing;
-    $("installOpenCodeBtn").textContent = st.opencode_installing ? "Installing OpenCode…" : "Install OpenCode via npm";
-  }
-  $("opencodeHint").textContent = st.opencode_installing ? "Watch Activity below for progress." : "";
-  if (document.activeElement !== $("opencodePathInput")) {
-    $("opencodePathInput").value = s.opencode_path || "";
-  }
-  const mm = st.models_meta;
-  if (mm) {
-    setDot($("dotModels"), "ok");
-    $("sideModels").textContent = `${mm.count} models (${mm.free_count} FREE)`;
-  }
-  if (document.activeElement !== $("projectPath")) $("projectPath").value = s.project_dir || "";
-  if (document.activeElement !== $("modelSelect")) $("modelSelect").value = s.hf_model || "";
-  if (document.activeElement !== $("agentSelect")) $("agentSelect").value = s.agent || "build";
-  if (document.activeElement !== $("billToInput")) $("billToInput").value = s.bill_to_org || "";
-  if (document.activeElement !== $("autoApproveInput")) $("autoApproveInput").checked = !!s.auto_approve;
-  state.selectedModel = s.hf_model || "";
-
-  // Slim setup chip instead of a big onboarding card.
-  const chip = $("setupChip");
-  if (!s.project_dir) {
-    chip.hidden = false; chip.textContent = "📁 Choose a project folder";
-  } else if (!oc.found && !oc.pending) {
-    chip.hidden = false; chip.textContent = "⚠ Install OpenCode";
-  } else {
-    chip.hidden = true;
-  }
-  updateComposerHint();
+  return Boolean(s.project_dir) && Boolean(st.opencode.found);
 }
-$("setupChip").addEventListener("click", () => {
-  const st = state.status;
-  if (st && !st.settings.project_dir) pickProject();
-  else openDrawer("settings");
+
+function renderGuide(st) {
+  const guide = $("setupGuide");
+  const s = st.settings;
+  const oc = st.opencode;
+  const step1Done = Boolean(s.project_dir);
+  const step2Done = Boolean(oc.found);
+  const show = !(step1Done && step2Done) && !state.guideDismissed;
+  guide.hidden = !show;
+  if (!show) return;
+
+  const nextStep = !step1Done ? 1 : !step2Done ? 2 : 0;
+  const stepRow = (num, done, title, sub, buttonHtml) => `
+    <div class="guide-step ${done ? "done" : ""} ${nextStep === num ? "next" : ""}">
+      <span class="step-num">${done ? "✓" : num}</span>
+      <span class="step-text"><strong>${title}</strong><br><span class="muted">${sub}</span></span>
+      ${buttonHtml || ""}
+    </div>`;
+
+  $("guideSteps").innerHTML =
+    stepRow(1, step1Done, "Choose your project folder",
+      step1Done ? esc(s.project_dir) : "The folder on your PC where your app or code lives.",
+      step1Done ? "" : '<button class="btn primary small" type="button" data-guide="pick">📁 Choose folder…</button>') +
+    stepRow(2, step2Done, "Install the AI engine",
+      oc.pending ? "Checking…" : step2Done ? `OpenCode ${esc(oc.version || "")} is ready.` : "One-click install — no terminal needed.",
+      step2Done || oc.pending ? "" : '<button class="btn primary small" type="button" data-guide="install">⬇ Install for me</button>') +
+    `<div class="guide-step">
+      <span class="step-num">3</span>
+      <span class="step-text"><strong>Optional: more free models</strong><br><span class="muted">Auto mode already uses free models. A free key just unlocks more of them.</span></span>
+      <button class="btn secondary small" type="button" data-guide="settings">Add in Settings</button>
+    </div>`;
+
+  $("guideSteps").querySelectorAll("[data-guide]").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (b.dataset.guide === "pick") pickProject();
+      else if (b.dataset.guide === "install") installOpencode();
+      else if (b.dataset.guide === "settings") openDrawer("settings");
+    });
+  });
+}
+$("guideDismiss").addEventListener("click", () => {
+  state.guideDismissed = true;
+  $("setupGuide").hidden = true;
 });
+
+function flashGuide(stepNum) {
+  state.guideDismissed = false;
+  if (state.status) renderGuide(state.status);
+  const guide = $("setupGuide");
+  guide.hidden = false;
+  guide.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
 
 function updateComposerHint() {
   const st = state.status;
   if (!st) return;
   const s = st.settings;
   const bits = [];
-  if (s.hf_model === "auto/free") bits.push("🤖 Auto FREE — app picks an available free model each task");
-  else bits.push(s.hf_model ? `Model: ${s.hf_model.split("/").slice(1).join("/") || s.hf_model}` : "Auto (FREE)");
-  bits.push(s.project_dir ? s.project_dir.split(/[\\/]/).pop() : "No project chosen");
-  const isHfModel = !s.hf_model || s.hf_model.startsWith("huggingface/");
-  const isOrModel = (s.hf_model || "").startsWith("openrouter/");
-  if (!st.has_token && isHfModel) bits.push("HF token in ⚙");
-  if (!st.has_openrouter_token && isOrModel) bits.push("OpenRouter key in ⚙");
-  if (!st.opencode.found && !st.opencode.pending) bits.push("OpenCode not installed");
+  bits.push(s.project_dir ? `📁 ${baseName(s.project_dir)}` : "Step 1: choose a folder");
+  if (st.opencode.pending) bits.push("⏳ checking AI engine…");
+  else bits.push(st.opencode.found ? "✅ AI engine ready" : "Step 2: install the AI engine");
+  bits.push(s.hf_model === "auto/free" || !s.hf_model ? "🤖 Auto FREE" : `Model: ${shortModel(s.hf_model)}`);
+  if (state.running) bits.push("⏳ AI is working — watch “What the AI is doing” below");
   $("composerHint").textContent = bits.join(" · ");
 }
+
+function renderStatus(st) {
+  state.status = st;
+  state.installing = Boolean(st.opencode_installing);
+  const s = st.settings;
+  setDot($("dotToken2"), st.has_token ? "ok" : "bad");
+  $("tokenStatus").textContent = st.has_token
+    ? "Hugging Face token saved." : "No Hugging Face token saved (only needed for HF models).";
+  $("tokenStorageNote").textContent = `🔒 ${st.token_storage || "Saved on this computer"} — never shown again.`;
+  setDot($("dotOrToken"), st.has_openrouter_token ? "ok" : "");
+  $("orTokenStatus").textContent = st.has_openrouter_token
+    ? "OpenRouter key saved — its FREE models are unlocked."
+    : "No OpenRouter key saved (optional — Auto mode works without it).";
+  $("orStorageNote").textContent = `🔒 ${st.token_storage || "Saved on this computer"} — never shown again.`;
+  const oc = st.opencode;
+  setDot($("dotOpenCode"), oc.pending ? "warn" : oc.found ? "ok" : "bad");
+  $("sideOpenCode").textContent = oc.pending ? "AI engine: checking…"
+    : oc.found ? `AI engine ready (OpenCode ${oc.version || ""})`.trim() : "AI engine: not installed yet";
+  setDot($("dotOpenCode2"), oc.pending ? "warn" : oc.found ? "ok" : "bad");
+  $("opencodeStatus").textContent = oc.pending ? "Checking for the AI engine…"
+    : oc.found ? `OpenCode ${oc.version} is installed and ready.` : "The AI engine isn't installed yet — install it with the button below.";
+  if ($("installOpenCodeBtn")) {
+    $("installOpenCodeBtn").disabled = st.opencode_installing;
+    $("installOpenCodeBtn").textContent = st.opencode_installing ? "Installing… (watch “What the AI is doing” below)" : "Install the AI engine for me";
+    $("installOpenCodeBtn").hidden = oc.found && !st.opencode_installing;
+  }
+  $("opencodeHint").textContent = st.opencode_installing ? "This can take a minute." : "";
+  if (document.activeElement !== $("opencodePathInput")) {
+    $("opencodePathInput").value = s.opencode_path || "";
+  }
+  const mm = st.models_meta;
+  if (mm) {
+    setDot($("dotModels"), "ok");
+    $("sideModels").textContent = `${mm.count} models available (${mm.free_count} FREE)`;
+  }
+  // Folder box in the top bar
+  const folderNameEl = $("folderName");
+  folderNameEl.textContent = s.project_dir ? baseName(s.project_dir) : "No folder chosen yet";
+  folderNameEl.title = s.project_dir || "Choose a project folder to get started";
+  $("modelPill").textContent = shortModel(s.hf_model);
+  $("modelPill").title = s.hf_model === "auto/free" || !s.hf_model
+    ? "Auto (FREE): the app picks a free model for each task. Click to change."
+    : `Model: ${s.hf_model}. Click to change.`;
+  if (document.activeElement !== $("agentSelect")) $("agentSelect").value = s.agent || "build";
+  if (document.activeElement !== $("billToInput")) $("billToInput").value = s.bill_to_org || "";
+  if (document.activeElement !== $("autoApproveInput")) $("autoApproveInput").checked = !!s.auto_approve;
+  state.selectedModel = s.hf_model || "";
+
+  renderGuide(st);
+
+  // Slim "next step" chip in the top bar
+  const chip = $("setupChip");
+  if (!essentialDone(st)) {
+    chip.hidden = false;
+    chip.textContent = !s.project_dir ? "📁 Next: choose a folder" : "⚙ Next: install the AI engine";
+  } else {
+    chip.hidden = true;
+  }
+  updateComposerHint();
+}
+$("setupChip").addEventListener("click", () => {
+  state.guideDismissed = false;
+  if (state.status) renderGuide(state.status);
+  const btn = document.querySelector("#setupGuide [data-guide]");
+  if (btn) btn.focus();
+});
 
 async function refreshStatus() {
   try { renderStatus(await api("/api/status")); }
@@ -276,22 +354,7 @@ function modelOptionLabel(m) {
   return `${m.is_free ? "FREE · " : ""}${m.id} — ${price}${m.supports_tools ? "" : " · chat only"}`;
 }
 
-function populateModelSelects() {
-  const sel = $("modelSelect");
-  const current = state.selectedModel || sel.value;
-  sel.innerHTML = "";
-  const autoOpt = document.createElement("option");
-  autoOpt.value = "auto/free";
-  autoOpt.textContent = "🤖 Auto (FREE) — app picks an available free model";
-  sel.appendChild(autoOpt);
-  for (const m of state.models) {
-    const o = document.createElement("option");
-    o.value = m.opencode_spec || m.id; o.textContent = modelOptionLabel(m);
-    sel.appendChild(o);
-  }
-  sel.value = current && [...sel.options].some((o) => o.value === current) ? current : "auto/free";
-
-  // Compare/Test calls provider APIs directly (HF + OpenRouter).
+function populateComparePicker() {
   const direct = state.models.filter((m) => (m.provider || "huggingface") !== "opencode");
   const picker = $("comparePicker");
   const chosen = new Set([...picker.selectedOptions].map((o) => o.value));
@@ -351,7 +414,7 @@ function renderModelCards() {
         ? '<span class="badge free">FREE</span>'
         : (m.pricing_known ? '<span class="badge paid">Paid</span>'
                            : '<span class="badge unknown">Offline · price unknown</span>'),
-      m.supports_tools ? '<span class="badge tools">✓ Tool use (coding)</span>' : '<span class="badge chatonly">Chat only</span>',
+      m.supports_tools ? '<span class="badge tools">✓ Coding-ready</span>' : '<span class="badge chatonly">Chat only</span>',
     ].join(" ");
     card.innerHTML = `
       <div class="mc-head"><div class="mc-id">${esc(m.id)}</div><div>${badges}</div></div>
@@ -394,19 +457,19 @@ function renderModelsMeta(data) {
 }
 
 async function loadModels(refresh = false) {
-  const btns = [$("refreshModelsBtn"), $("refreshModelsBtn2")];
-  btns.forEach((b) => { b.disabled = true; });
+  const btn = $("refreshModelsBtn2");
+  btn.disabled = true;
   try {
     const data = await api("/api/models" + (refresh ? "?refresh=1" : ""));
     state.models = data.models || [];
-    populateModelSelects();
+    populateComparePicker();
     renderModelCards();
     renderModelsMeta(data);
     await refreshStatus();
   } catch (e) {
     toast(e.message, "error");
   } finally {
-    btns.forEach((b) => { b.disabled = false; });
+    btn.disabled = false;
   }
 }
 
@@ -414,46 +477,69 @@ async function selectModel(id) {
   try {
     await api("/api/model", { method: "POST", body: { model: id } });
     state.selectedModel = id;
-    $("modelSelect").value = id;
     renderModelCards();
     await refreshStatus();
     toast(id === "auto/free" ? "Auto (FREE) mode on — the app picks a free model per task." : `Model set to ${id}.`, "ok");
   } catch (e) { toast(e.message, "error"); }
 }
 
-$("modelSelect").addEventListener("change", (e) => selectModel(e.target.value));
-$("refreshModelsBtn").addEventListener("click", () => loadModels(true));
+$("useAutoBtn").addEventListener("click", () => selectModel("auto/free"));
 $("refreshModelsBtn2").addEventListener("click", () => loadModels(true));
 $("modelSearch").addEventListener("input", renderModelCards);
 $("modelFilter").addEventListener("change", renderModelCards);
 
 /* ---------------- project + file explorer ---------------- */
 async function pickProject() {
+  const btn = $("browseProjectBtn");
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Waiting for you to pick a folder…";
   try {
     const data = await api("/api/project/pick", { method: "POST", body: {} });
     if (data.ok) {
-      toast(`Project: ${data.project_dir}`, "ok");
+      toast(`Project folder: ${data.project_dir}`, "ok");
       await refreshStatus();
       await loadTree();
+      $("promptInput").focus();
+    } else if (data.cancelled) {
+      /* user closed the dialog — nothing to do */
+    } else if (data.needs_path || data.error) {
+      const foot = document.querySelector(".files-foot");
+      foot.classList.add("flash");
+      setTimeout(() => foot.classList.remove("flash"), 2600);
+      $("toggleFilesBtn").click();
+      $("pathPasteInput").focus();
+      toast(data.error || "Paste your project folder path in the box at the bottom of the Files panel, then click Use.", "error");
     }
-  } catch (e) { toast(e.message, "error"); }
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
 }
 $("browseProjectBtn").addEventListener("click", pickProject);
-$("projectPath").addEventListener("change", async (e) => {
-  const value = e.target.value.trim();
-  if (!value) return;
+
+async function applyPastedPath() {
+  const value = $("pathPasteInput").value.trim();
+  if (!value) { toast("Paste a folder path first (e.g. C:\\Users\\you\\my-app).", "error"); return; }
   try {
     const data = await api("/api/project", { method: "POST", body: { path: value } });
-    toast(`Project: ${data.project_dir}`, "ok");
+    $("pathPasteInput").value = "";
+    toast(`Project folder: ${data.project_dir}`, "ok");
     await refreshStatus();
     await loadTree();
+    $("promptInput").focus();
   } catch (err) {
     toast(err.message, "error");
-    await refreshStatus();
   }
+}
+$("applyPathBtn").addEventListener("click", applyPastedPath);
+$("pathPasteInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); applyPastedPath(); }
 });
 
-function renderTree(nodes, parentEl) {
+function renderTree(nodes) {
   const ul = document.createElement("ul");
   ul.className = "tree-list";
   for (const node of nodes) {
@@ -475,7 +561,7 @@ function renderTree(nodes, parentEl) {
     if (node.type === "dir" && node.children) {
       const childWrap = document.createElement("div");
       childWrap.className = "tree-children";
-      childWrap.appendChild(renderTree(node.children, childWrap));
+      childWrap.appendChild(renderTree(node.children));
       li.appendChild(childWrap);
       li.classList.add("dir");
     }
@@ -499,13 +585,16 @@ async function loadTree() {
   const el = $("fileTree");
   const st = state.status;
   if (!st || !st.settings.project_dir) {
-    el.innerHTML = '<p class="muted small pad">Choose a project folder to see its files here.</p>';
+    el.innerHTML = `<p class="muted small pad">No folder chosen yet.</p>
+      <div class="pad"><button class="btn primary small" type="button" id="chooseFolderBtn2">📁 Choose a folder…</button></div>`;
+    const b = $("chooseFolderBtn2");
+    if (b) b.addEventListener("click", pickProject);
     return;
   }
   try {
     const tree = await api("/api/project/tree");
     el.innerHTML = "";
-    el.appendChild(renderTree(tree.children || [], el));
+    el.appendChild(renderTree(tree.children || []));
   } catch (e) {
     el.innerHTML = `<p class="muted small pad">${esc(e.message)}</p>`;
   }
@@ -533,32 +622,32 @@ async function openFile(path, rowEl) {
 }
 
 /* ---------------- preview ---------------- */
-function rewritePreviewUrl(url) {
-  try {
-    const u = new URL(url, location.href);
-    // Sandbox preview proxy: {port}-{id}.e2b.app — retarget the port there.
-    const m = location.hostname.match(/^(\d+)-(.+)$/);
-    if (m && location.hostname.includes("e2b.app") && u.port) {
-      u.hostname = `${u.port}-${m[2]}`;
-      u.protocol = location.protocol;
-    }
-    return u.toString();
-  } catch (_) { return url; }
-}
-
 function renderPreview(st) {
   state.previewState = st.state;
   const running = st.state === "running" && st.url;
   setDot($("previewDot"), running ? "ok" : st.state === "error" ? "bad" : st.state === "starting" ? "warn" : "");
   $("previewDot").hidden = !(running || st.state === "starting" || st.state === "error");
-  const label = { idle: "Not running", starting: "Starting…", running: `Running (${st.mode})`, error: "Failed to start", stopped: "Stopped" }[st.state] || st.state;
+  const label = { idle: "Not running yet", starting: "Starting your app…", running: `Running (${st.mode})`, error: "Couldn't start — see details below", stopped: "Stopped" }[st.state] || st.state;
   $("previewState").textContent = st.error && st.state === "error" ? st.error : label;
-  $("startStopPreviewBtn").textContent = running || st.state === "starting" ? "■ Stop preview" : "▶ Start preview";
-  $("topPreviewBtn").textContent = running ? "■ Preview" : "▶ Preview";
+  $("startStopPreviewBtn").textContent = running || st.state === "starting" ? "■ Stop preview" : "▶ Run my app";
+  $("topPreviewBtn").textContent = running ? "■ Preview" : "▶ Run my app";
   const frame = $("previewFrame");
   if (running) {
-    const src = rewritePreviewUrl(st.url);
-    if (frame.src !== src) frame.src = src;
+    // Same-origin proxy URL ("/preview/…") is used as-is; absolute loopback
+    // URLs (older servers) are retargeted for proxied preview environments.
+    let src = st.url;
+    if (!src.startsWith("/")) {
+      try {
+        const u = new URL(src);
+        const m = location.hostname.match(/^(\d+)-(.+)$/);
+        if (m && location.hostname.includes("e2b.app") && u.port) {
+          u.hostname = `${u.port}-${m[2]}`;
+          u.protocol = location.protocol;
+        }
+        src = u.toString();
+      } catch (_) { /* keep original */ }
+    }
+    if (frame.src !== new URL(src, location.href).href) frame.src = src;
     frame.hidden = false;
     $("previewPlaceholder").hidden = true;
   } else {
@@ -567,15 +656,8 @@ function renderPreview(st) {
   }
   const log = $("previewLog");
   const logs = (st.logs || []).slice(-8);
-  if (logs.length && !running) {
-    log.hidden = false;
-    log.textContent = logs.join("\n");
-  } else if (running) {
-    log.hidden = false;
-    log.textContent = logs.join("\n");
-  } else {
-    log.hidden = true;
-  }
+  log.hidden = !(logs.length && (running || st.state === "error"));
+  if (!log.hidden) log.textContent = logs.join("\n");
 }
 
 let previewTimer = null;
@@ -591,6 +673,12 @@ function pollPreview() {
 }
 
 async function togglePreview() {
+  const st0 = state.status;
+  if (st0 && !st0.settings.project_dir) {
+    toast("First choose your project folder (Step 1 in the guide above the chat).", "error");
+    flashGuide(1);
+    return;
+  }
   switchTab("preview");
   try {
     if (state.previewState === "running" || state.previewState === "starting") {
@@ -652,16 +740,20 @@ function setRunning(running) {
   $("stopBtn").hidden = !running;
   $("runSpinner").hidden = !running;
   $("promptInput").disabled = running;
+  updateComposerHint();
 }
 
+let pollFailures = 0;
 async function pollOnce() {
   try {
     const q = `activity_since=${state.activitySeq}&msg_since=${state.msgSeq}`;
     const data = await api("/api/poll?" + q);
+    pollFailures = 0;
     for (const m of data.messages || []) appendMessage(m);
     if ((data.messages || []).length) state.msgSeq = data.messages_seq;
     for (const a of data.activity || []) appendActivity(a);
     if ((data.activity || []).length) state.activitySeq = data.activity_seq;
+    if (Boolean(data.opencode_installing) !== state.installing) await refreshStatus();
     const was = state.wasRunning;
     setRunning(!!data.running);
     state.wasRunning = !!data.running;
@@ -670,24 +762,70 @@ async function pollOnce() {
       loadTree();
       if (state.currentFile) openFile(state.currentFile);
       try { renderPreview(await api("/api/preview/status")); } catch (_) {}
+      $("promptInput").focus();
     }
-  } catch (_) { /* transient; next tick retries */ }
+  } catch (_) {
+    pollFailures += 1;
+    // Failsafe: never leave the chat box stuck disabled.
+    if (state.running && pollFailures >= 5) {
+      pollFailures = 0;
+      setRunning(false);
+      state.wasRunning = false;
+      toast("The app lost connection while the AI was working. Your files are safe on disk — if the AI seems stuck, reopen this app window.", "error");
+    }
+  }
 }
 setInterval(pollOnce, 1200);
 
 async function sendTask(text) {
   const prompt = (typeof text === "string" ? text : $("promptInput").value).trim();
   if (!prompt || state.running) return;
+  const st = state.status;
+  if (st) {
+    if (!st.settings.project_dir) {
+      toast("First, choose your project folder — see Step 1 in the guide above the chat.", "error");
+      flashGuide(1);
+      const b = document.querySelector('#setupGuide [data-guide="pick"]') || $("browseProjectBtn");
+      if (b) b.focus();
+      return;
+    }
+    if (!st.opencode.found && !st.opencode.pending) {
+      toast("The AI engine isn't installed yet — click “Install for me” in Step 2 of the guide above the chat.", "error");
+      flashGuide(2);
+      const b = document.querySelector('#setupGuide [data-guide="install"]');
+      if (b) b.focus();
+      return;
+    }
+  }
   try {
     await api("/api/task", { method: "POST", body: { prompt, agent: $("agentSelect").value } });
-    if (typeof text !== "string") $("promptInput").value = "";
+    if (typeof text !== "string") {
+      $("promptInput").value = "";
+      $("promptInput").style.height = "";
+    }
     setRunning(true);
     await pollOnce();
-  } catch (e) { toast(e.message, "error"); }
+  } catch (e) {
+    const msg = e.message || "";
+    if (/opencode|AI engine/i.test(msg)) {
+      toast("The AI engine isn't installed yet — install it in Step 2 of the guide above the chat, then send again.", "error");
+      flashGuide(2);
+    } else if (/project folder/i.test(msg)) {
+      toast("First, choose your project folder — see Step 1 in the guide above the chat.", "error");
+      flashGuide(1);
+    } else {
+      toast(msg, "error");
+    }
+  }
 }
 $("sendBtn").addEventListener("click", () => sendTask());
 $("promptInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTask(); }
+});
+$("promptInput").addEventListener("input", (e) => {
+  const el = e.target;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 170) + "px";
 });
 document.querySelectorAll("[data-quick]").forEach((b) =>
   b.addEventListener("click", () => sendTask(b.dataset.quick)));
@@ -813,18 +951,24 @@ $("detectOpenCodeBtn").addEventListener("click", async () => {
     const info = await api("/api/opencode/detect", {
       method: "POST", body: { path: $("opencodePathInput").value.trim() },
     });
-    toast(info.found ? `OpenCode ${info.version} detected.` : (info.error || "OpenCode not found."), info.found ? "ok" : "error");
+    toast(info.found ? `AI engine found (OpenCode ${info.version}).` : (info.error || "AI engine not found."), info.found ? "ok" : "error");
     await refreshStatus();
+    if (state.status) renderGuide(state.status);
   } catch (e) { toast(e.message, "error"); }
   finally { $("detectOpenCodeBtn").disabled = false; }
 });
-$("installOpenCodeBtn").addEventListener("click", async () => {
+
+async function installOpencode() {
   try {
     await api("/api/opencode/install", { method: "POST", body: {} });
-    toast("Installing OpenCode in the background — watch Activity below.", "ok");
+    state.guideDismissed = false;
+    toast("Installing the AI engine… watch “What the AI is doing” at the bottom. This can take a minute.", "ok");
     closeDrawer();
+    await refreshStatus();
   } catch (e) { toast(e.message, "error"); }
-});
+}
+$("installOpenCodeBtn").addEventListener("click", installOpencode);
+
 $("savePrefsBtn").addEventListener("click", async () => {
   try {
     await api("/api/settings", {
@@ -848,4 +992,12 @@ $("savePrefsBtn").addEventListener("click", async () => {
   await pollOnce();
   try { renderPreview(await api("/api/preview/status")); } catch (_) {}
   setInterval(refreshStatus, 8000);
+  // Put the cursor where the user should act first.
+  const st = state.status;
+  if (st && essentialDone(st)) {
+    $("promptInput").focus();
+  } else {
+    const btn = document.querySelector("#setupGuide [data-guide]");
+    if (btn) btn.focus();
+  }
 })();

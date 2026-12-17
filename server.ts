@@ -8,7 +8,7 @@ import { AppService, ServiceError } from "./src/service.js";
 import { appDataDir, SettingsStore } from "./src/settings.js";
 
 const PORT = Number(process.env.PORT || 3000);
-const HOST = process.env.HOST || "0.0.0.0";
+const HOST = process.env.HOST || "127.0.0.1";
 const PUBLIC_DIR = path.join(process.cwd(), "public");
 const API_KEY = crypto.randomBytes(24).toString("base64url");
 
@@ -233,7 +233,7 @@ app.post("/api/project", (req, res) => {
 
 app.post("/api/project/pick", (_req, res) => {
   try {
-    res.json(service.pickSandboxWorkspace());
+    res.json(service.pickProjectFolder());
   } catch (err) {
     handleError(res, err);
   }

@@ -535,7 +535,7 @@ async function openFile(path, rowEl) {
 /* ---------------- preview ---------------- */
 function rewritePreviewUrl(url) {
   try {
-    const u = new URL(url);
+    const u = new URL(url, location.href);
     // Sandbox preview proxy: {port}-{id}.e2b.app — retarget the port there.
     const m = location.hostname.match(/^(\d+)-(.+)$/);
     if (m && location.hostname.includes("e2b.app") && u.port) {

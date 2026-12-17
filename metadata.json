@@ -1,0 +1,5 @@
+{
+  "name": "AI Coding Assistant",
+  "description": "Chat-driven coding workspace powered by OpenCode, Hugging Face Inference Providers, and OpenRouter.",
+  "requestFramePermissions": []
+}

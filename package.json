@@ -1,0 +1,20 @@
+{
+  "name": "ai-coding-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chat-driven coding workspace powered by OpenCode, Hugging Face Inference Providers, and OpenRouter.",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "express": "^5.3.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
+  }
+}

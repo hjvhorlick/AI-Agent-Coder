@@ -42,7 +42,7 @@ test("DpapiSecretStore never writes plaintext to disk", () => {
   const onDisk = fs.readFileSync(base, "utf-8");
   assert.ok(!onDisk.includes("hf_topsecretvalue"), "token must not appear in the stored file");
   assert.equal(store.get(), "hf_topsecretvalue");
-  assert.match(store.description, /DPAPI/);
+  assert.match(store.description, /encrypted/);
 });
 
 test("DpapiSecretStore migrates legacy plaintext files on first read", () => {

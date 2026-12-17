@@ -67,7 +67,7 @@ function writeRawFile(p: string, value: string): void {
  */
 export class FileSecretStore implements SecretStore {
   private basePath: string;
-  readonly description = "stored in a private file on this computer";
+  readonly description = "saved in a private file on this computer";
 
   constructor(filePath: string) {
     this.basePath = path.resolve(filePath);
@@ -153,8 +153,8 @@ export class DpapiSecretStore implements SecretStore {
 
   get description(): string {
     return this.dpapiOk
-      ? "encrypted with Windows DPAPI — only your Windows account can unlock it"
-      : "stored in a private file on this computer (Windows encryption unavailable here)";
+      ? "encrypted on this computer — only you can unlock it"
+      : "saved in a private file on this computer";
   }
 
   get(key = DEFAULT_KEY): string | null {

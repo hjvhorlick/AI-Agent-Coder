@@ -627,7 +627,7 @@ function renderPreview(st) {
   const running = st.state === "running" && st.url;
   setDot($("previewDot"), running ? "ok" : st.state === "error" ? "bad" : st.state === "starting" ? "warn" : "");
   $("previewDot").hidden = !(running || st.state === "starting" || st.state === "error");
-  const label = { idle: "Not running yet", starting: "Starting your app…", running: `Running (${st.mode})`, error: "Couldn't start — see details below", stopped: "Stopped" }[st.state] || st.state;
+  const label = { idle: "Not running yet", starting: "Starting your app…", running: "Running ✓ — your app is live below", error: "Couldn't start — see details below", stopped: "Stopped" }[st.state] || st.state;
   $("previewState").textContent = st.error && st.state === "error" ? st.error : label;
   $("startStopPreviewBtn").textContent = running || st.state === "starting" ? "■ Stop preview" : "▶ Run my app";
   $("topPreviewBtn").textContent = running ? "■ Preview" : "▶ Run my app";
@@ -983,6 +983,34 @@ $("savePrefsBtn").addEventListener("click", async () => {
     await refreshStatus();
   } catch (e) { toast(e.message, "error"); }
 });
+
+/* ---------------- self-test ("Check that everything works") ---------------- */
+async function runSelfTest(closeDrawerFirst) {
+  const box = $("selfTestResults");
+  box.hidden = false;
+  box.innerHTML = '<p class="muted small">🧪 Checking everything…</p>';
+  if (closeDrawerFirst) closeDrawer();
+  if (rightW === 0) togglePanel("right");
+  try {
+    const data = await api("/api/selftest", { method: "POST", body: {} });
+    const icons = { pass: "✅", fail: "⚠️", info: "ℹ️" };
+    box.innerHTML =
+      '<div class="selftest-head"><strong>🧪 Check-up results</strong>' +
+      '<button class="btn ghost small" type="button" id="selfTestClose">✕</button></div>' +
+      (data.checks || []).map((c) =>
+        `<div class="selftest-row ${esc(c.status)}"><span class="st-icon">${icons[c.status] || "•"}</span>` +
+        `<span><strong>${esc(c.label)}</strong><br><span class="muted small">${esc(c.detail)}</span></span></div>`
+      ).join("") +
+      `<p class="selftest-summary">${esc(data.summary || "")}</p>`;
+    $("selfTestClose").addEventListener("click", () => { box.hidden = true; });
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    await refreshStatus();
+  } catch (e) {
+    box.innerHTML = `<p class="small">⚠️ The check-up couldn't finish: ${esc(e.message)}</p>`;
+  }
+}
+$("selfTestBtn").addEventListener("click", () => runSelfTest(false));
+$("selfTestBtn2").addEventListener("click", () => runSelfTest(true));
 
 /* ---------------- boot ---------------- */
 (async function boot() {

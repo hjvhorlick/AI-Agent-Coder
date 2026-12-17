@@ -289,6 +289,83 @@ export class AppService {
     };
   }
 
+  async runSelfTest() {
+    const checks: { id: string; label: string; status: "pass" | "fail" | "info"; detail: string }[] = [];
+    const settings = this.settingsStore.get();
+
+    let projOk = false;
+    let projName = "";
+    try {
+      projName = path.basename(this.projectRoot());
+      projOk = true;
+    } catch {
+      projOk = false;
+    }
+    checks.push(
+      projOk
+        ? { id: "folder", label: "Project folder chosen", status: "pass", detail: `📁 ${projName}` }
+        : { id: "folder", label: "Project folder", status: "fail", detail: "Not chosen yet — click “Choose folder…” (Step 1)." }
+    );
+
+    const info = this.detectOpencode(null, true);
+    checks.push(
+      info.found
+        ? { id: "engine", label: "AI engine installed", status: "pass", detail: `OpenCode ${info.version || ""} ready`.trim() }
+        : { id: "engine", label: "AI engine", status: "fail", detail: "Not installed — click “Install for me” (Step 2)." }
+    );
+
+    const model = await this.resolveAutoModel();
+    checks.push(
+      model
+        ? { id: "model", label: "A free AI model is available", status: "pass", detail: "Auto (FREE) will pick it automatically." }
+        : { id: "model", label: "Free AI model", status: "fail", detail: "No free model available right now — check your internet, or add the free OpenRouter key in Settings." }
+    );
+
+    if (!projOk) {
+      checks.push({ id: "preview", label: "App preview", status: "info", detail: "Choose a folder first, then I'll check this." });
+    } else {
+      const root = path.resolve(settings.project_dir);
+      const hasStatic = ["", "public", "dist"].some((d) => fs.existsSync(path.join(root, d, "index.html")));
+      let hasScript = false;
+      try {
+        const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf-8")) as { scripts?: Record<string, string> };
+        const scripts = pkg?.scripts ?? {};
+        hasScript = ["dev", "start", "preview", "serve"].some((n) => n in scripts);
+      } catch {
+        hasScript = false;
+      }
+      checks.push(
+        hasStatic || hasScript
+          ? { id: "preview", label: "App can be previewed here", status: "pass", detail: "Click “Run my app” at the top to see it live." }
+          : { id: "preview", label: "App preview", status: "info", detail: "No preview found yet — ask the AI to build a website (index.html) or set up the app, then preview works." }
+      );
+    }
+
+    const extras: string[] = [];
+    if (this.orToken) extras.push("OpenRouter free models unlocked");
+    if (this.token) extras.push("Hugging Face models unlocked");
+    checks.push({
+      id: "keys",
+      label: "Extra free models (optional)",
+      status: "info",
+      detail: extras.length ? extras.join(" · ") : "Built-in free models already work with no key — keys are optional.",
+    });
+
+    const pass = checks.filter((c) => c.status === "pass").length;
+    const fail = checks.filter((c) => c.status === "fail").length;
+    this.appendActivity("info", `Check-up finished: ${pass} ready, ${fail} to fix.`);
+    return {
+      ok: true,
+      checks,
+      pass,
+      fail,
+      summary:
+        fail === 0
+          ? "Everything looks ready — type what you'd like to build in the chat box below."
+          : `${fail} thing${fail === 1 ? "" : "s"} to fix above — follow the steps and you're coding.`,
+    };
+  }
+
   detectOpencode(overridePath: string | null = null, refresh = true) {
     this.detectGen += 1;
     if (overridePath !== null) {
@@ -357,7 +434,7 @@ export class AppService {
   }
 
   async validateSavedToken() {
-    if (!this.token) throw new ServiceError("No token saved yet.");
+    if (!this.token) throw new ServiceError("No token saved yet — paste one above first.");
     try {
       const res = await this.hf.validateToken(this.token);
       return { ok: true, user: res.name };
@@ -416,7 +493,7 @@ export class AppService {
   }
 
   async validateSavedOpenRouterToken() {
-    if (!this.orToken) throw new ServiceError("No OpenRouter key saved yet.");
+    if (!this.orToken) throw new ServiceError("No OpenRouter key saved yet — paste one above first.");
     try {
       const res = await this.or.validateKey(this.orToken);
       return { ok: true, label: res.label };
@@ -531,7 +608,7 @@ export class AppService {
         ...this.modelCache.models.map((m) => m.id),
       ]);
       if (!known.has(spec) && !known.has((modelId || "").trim())) {
-        throw new ServiceError(`Unknown model '${modelId}'. Refresh the model list and try again.`);
+        throw new ServiceError(`I don't recognise that model. Click ↻ Refresh list in Models, then try again.`);
       }
     }
     this.applyModel(spec, true);
@@ -561,7 +638,7 @@ export class AppService {
   selectProject(projectPath: string) {
     const raw = (projectPath || "").trim();
     if (!raw) {
-      throw new ServiceError(`'${projectPath}' is not an existing folder. Use Browse to pick a project folder.`);
+      throw new ServiceError(`'${projectPath}' is not an existing folder. Click “Choose folder…” (top left) to pick one.`);
     }
     const resolved = path.resolve(raw);
     let isDir = false;
@@ -571,7 +648,7 @@ export class AppService {
       isDir = false;
     }
     if (!isDir) {
-      throw new ServiceError(`'${projectPath}' is not an existing folder. Use Browse to pick a project folder.`);
+      throw new ServiceError(`'${projectPath}' is not an existing folder. Click “Choose folder…” (top left) to pick one.`);
     }
     this.settingsStore.update({ project_dir: resolved });
     const key = `${resolved}::${AppService.modelKey(this.settingsStore.get().hf_model)}`;
@@ -598,14 +675,14 @@ export class AppService {
 
   private projectRoot(): string {
     const raw = (this.settingsStore.get().project_dir || "").trim();
-    if (!raw) throw new ServiceError("Choose a project folder first.");
+    if (!raw) throw new ServiceError("Choose a project folder first (Step 1 in the guide above the chat).");
     const resolved = path.resolve(raw);
     try {
       if (!fs.statSync(resolved).isDirectory()) {
-        throw new ServiceError("Choose a project folder first.");
+        throw new ServiceError("Choose a project folder first (Step 1 in the guide above the chat).");
       }
     } catch {
-      throw new ServiceError("Choose a project folder first.");
+      throw new ServiceError("Choose a project folder first (Step 1 in the guide above the chat).");
     }
     return resolved;
   }
@@ -653,7 +730,7 @@ export class AppService {
     const root = this.projectRoot();
     const target = path.resolve(root, relPath || "");
     if (target !== root && !target.startsWith(root + path.sep)) {
-      throw new ServiceError("That file is outside the project folder.");
+      throw new ServiceError("That file is outside the project folder, so it can't be opened here.");
     }
     const base = path.basename(target);
     if (base === ".env" || base.startsWith(".env.")) {
@@ -663,13 +740,13 @@ export class AppService {
     try {
       stat = fs.statSync(target);
     } catch {
-      throw new ServiceError("File not found in this project.");
+      throw new ServiceError("Couldn't find that file in your project.");
     }
-    if (!stat.isFile()) throw new ServiceError("File not found in this project.");
-    if (stat.size > 512_000) throw new ServiceError("File is too large to display (over 512 KB).");
+    if (!stat.isFile()) throw new ServiceError("Couldn't find that file in your project.");
+    if (stat.size > 512_000) throw new ServiceError("That file is very large, so it can't be shown here (over 512 KB).");
     const buf = fs.readFileSync(target);
     if (buf.includes(0)) {
-      throw new ServiceError("This looks like a binary file — it can't be shown as text.");
+      throw new ServiceError("That looks like a non-text file (like a picture or a program), so it can't be shown as text.");
     }
     const content = buf.toString("utf-8");
     return { path: path.relative(root, target), content };
@@ -679,9 +756,9 @@ export class AppService {
     const root = this.projectRoot();
     const status = await this.preview.start(root);
     if (status.state === "running") {
-      this.appendActivity("info", `Preview (${status.mode}) running at ${status.url}`);
+      this.appendActivity("info", `Your app is now running in the Preview tab.`);
     } else if (status.error) {
-      this.appendActivity("error", `Preview: ${status.error}`);
+      this.appendActivity("error", `Preview problem: ${status.error}`);
     }
     return status;
   }
@@ -699,8 +776,8 @@ export class AppService {
   // -- coding runs ----------------------------------------------------------
   async startTask(rawPrompt: string, agentArg?: string | null) {
     const prompt = (rawPrompt || "").trim();
-    if (!prompt) throw new ServiceError("Describe what you want the coding agent to do.");
-    if (this.running) throw new ServiceError("A task is already running. Stop it before sending another.");
+    if (!prompt) throw new ServiceError("Type what you'd like the AI to build or fix first.");
+    if (this.running) throw new ServiceError("The AI is still working on your last request — wait for it to finish, or press Stop.");
 
     const settings = this.settingsStore.get();
     const token = this.token;
@@ -714,7 +791,7 @@ export class AppService {
       const resolved = await this.resolveAutoModel();
       if (!resolved) {
         throw new ServiceError(
-          "Auto mode couldn't find any available FREE coding model right now. Check your connection (or add the free OpenRouter key in Settings), then try again."
+          "I couldn't find a free AI model that's available right now. Check your internet connection — or add the free OpenRouter key in Settings — then try again."
         );
       }
       effectiveSpec = resolved.opencode_spec;
@@ -723,12 +800,12 @@ export class AppService {
     const effProvider = effectiveSpec ? AppService.providerOf(effectiveSpec) : provider;
     if (effProvider === "huggingface" && !token) {
       throw new ServiceError(
-        "Add your Hugging Face token in Settings first (or pick an OpenCode FREE model, which needs no token)."
+        "This model needs a Hugging Face token. Add it in Settings — or switch back to Auto (FREE) at the top, which needs no token."
       );
     }
     if (effProvider === "openrouter" && !orToken) {
       throw new ServiceError(
-        "Add your free OpenRouter key in Settings first (free at openrouter.ai/settings/keys, no card needed), or pick an OpenCode FREE model."
+        "This model needs the free OpenRouter key. Add it in Settings (free at openrouter.ai/settings/keys, no card needed) — or switch back to Auto (FREE), which works without any key."
       );
     }
     const agent = agentArg ?? settings.agent;
@@ -737,7 +814,7 @@ export class AppService {
     }
     if (!modelSpec) throw new ServiceError("Choose a model first.");
     if (!settings.project_dir || !fs.existsSync(settings.project_dir)) {
-      throw new ServiceError("Choose a project folder first.");
+      throw new ServiceError("Choose a project folder first (Step 1 in the guide above the chat).");
     }
     const info = this.requireOpenCode();
 
@@ -749,12 +826,12 @@ export class AppService {
     if (autoMode) {
       this.appendActivity(
         "info",
-        `Auto FREE mode: using ${effectiveSpec} for this task — if it is unavailable, the app switches to the next free model.`
+        `🤖 Auto (FREE): using a free AI model for this task. If it's busy, I'll switch to another free one automatically.`
       );
     }
     this.appendActivity(
       "info",
-      `Started OpenCode (${agent} agent) with ${effectiveSpec} in ${settings.project_dir}`
+      `${agent === "build" ? "✏️ The AI is working on your files now…" : "👀 The AI is reading your project (advice only)…"}`
     );
 
     void (async () => {
@@ -820,7 +897,7 @@ export class AppService {
             if (nxt) {
               this.appendActivity(
                 "error",
-                `${effSpec} isn't available right now — switching to FREE model ${nxt.opencode_spec} and continuing.`
+                `That free model is busy right now — switching to another free model and carrying on…`
               );
               effSpec = nxt.opencode_spec;
               continue;
@@ -836,30 +913,30 @@ export class AppService {
           this.appendMessage("assistant", result.reply);
         }
         if (result?.stopped) {
-          this.appendActivity("info", "Run stopped.");
-          if (!result.reply) this.appendMessage("assistant", "Stopped.", true);
+          this.appendActivity("info", "Stopped — the AI has stopped working.");
+          if (!result.reply) this.appendMessage("assistant", "Stopped. Send a new message whenever you're ready.", true);
         } else if (result && result.returncode !== 0 && result.returncode !== null) {
           const tail = result.tail.slice(-3).join("\n");
-          let msg = `OpenCode ended with exit code ${result.returncode}.`;
+          let msg = `The AI hit a problem and stopped (error code ${result.returncode}).`;
           if (autoMode && attempts > 1) {
-            msg += ` Auto mode tried ${attempts} free models; all failed — try again shortly.`;
+            msg += ` Auto (FREE) tried ${attempts} free models and every one was busy — please try again in a minute.`;
           }
-          if (tail) msg += `\n\nLast activity:\n${tail}`;
+          if (tail) msg += `\n\nWhat it was doing:\n${tail}`;
           if (!result.reply) this.appendMessage("assistant", msg, true);
           else this.appendActivity("error", msg);
         } else {
-          this.appendActivity("info", "Done.");
+          this.appendActivity("info", "Finished — task complete. ✅");
           if (!result?.reply) {
             this.appendMessage(
               "assistant",
-              "(OpenCode finished without a text reply — see the Activity panel.)"
+              "Done! ✅ Click “Run my app” at the top to see your app live, or check the file list on the left for what changed."
             );
           }
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        this.appendMessage("assistant", `Something went wrong: ${redact(msg, this.allSecrets())}`, true);
-        this.appendActivity("error", `Run failed: ${msg}`);
+        this.appendMessage("assistant", `Sorry — something went wrong while working on that:\n${redact(msg, this.allSecrets())}`, true);
+        this.appendActivity("error", `The AI ran into a problem: ${msg}`);
       } finally {
         this.running = false;
         this.handle = null;
@@ -904,11 +981,11 @@ export class AppService {
     let client: HFClient;
     if (provider === "huggingface") {
       token = this.token;
-      if (!token) throw new ServiceError("Add your Hugging Face token in Settings first.");
+      if (!token) throw new ServiceError("This test needs a Hugging Face token — add it in Settings, or use Auto (FREE) in the chat instead.");
       client = this.hf;
     } else if (provider === "openrouter") {
       token = this.orToken;
-      if (!token) throw new ServiceError("Add your free OpenRouter key in Settings first.");
+      if (!token) throw new ServiceError("This test needs the free OpenRouter key — add it in Settings, or use Auto (FREE) in the chat instead.");
       client = this.or;
     } else {
       throw new ServiceError(
@@ -939,7 +1016,7 @@ export class AppService {
   async compareModels(modelIds: string[], prompt: string) {
     const ids = (modelIds || []).map((m) => m.trim()).filter(Boolean).slice(0, 3);
     if (!ids.length) throw new ServiceError("Pick at least one model to test.");
-    this.appendActivity("info", `Testing ${ids.length} model(s) directly (no file access).`);
+    this.appendActivity("info", `Testing the selected model${ids.length === 1 ? "" : "s"} (this does not touch your files)…`);
 
     const results = await Promise.all(
       ids.map(async (modelId) => {
@@ -977,9 +1054,9 @@ export class AppService {
         "Node.js (npm) wasn't found, which OpenCode needs for this install. Install Node.js LTS from nodejs.org, or download OpenCode from opencode.ai and set its path in Settings."
       );
     }
-    if (this.installing) throw new ServiceError("OpenCode installation is already running.");
+    if (this.installing) throw new ServiceError("The AI engine is already installing — watch “What the AI is doing” below.");
     this.installing = true;
-    this.appendActivity("info", "Installing OpenCode via npm (this can take a minute)…");
+    this.appendActivity("info", "Installing the AI engine… this can take a minute.");
 
     const proc = spawn(npm, ["install", "-g", "opencode-ai"], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -988,7 +1065,7 @@ export class AppService {
     const onChunk = (buf: Buffer) => {
       for (const line of buf.toString("utf-8").split(/\r?\n/)) {
         const trimmed = line.trim();
-        if (trimmed) this.appendActivity("info", `npm: ${trimmed.slice(0, 200)}`);
+        if (trimmed) this.appendActivity("info", `${trimmed.slice(0, 200)}`);
       }
     };
     proc.stdout?.on("data", onChunk);
@@ -996,11 +1073,11 @@ export class AppService {
 
     proc.on("close", (code) => {
       if (code === 0) {
-        this.appendActivity("info", "OpenCode installed.");
+        this.appendActivity("info", "✅ AI engine installed and ready.");
       } else {
         this.appendActivity(
           "error",
-          `npm install failed (exit ${code ?? -1}). See Settings for manual install steps.`
+          `The AI engine install hit a problem (error code ${code ?? -1}). Open Settings → AI engine and try again — if it keeps failing, check your internet connection.`
         );
       }
       this.installing = false;
@@ -1009,7 +1086,7 @@ export class AppService {
     });
 
     proc.on("error", (err) => {
-      this.appendActivity("error", `OpenCode install failed: ${err.message}`);
+      this.appendActivity("error", `AI engine install failed: ${err.message}`);
       this.installing = false;
     });
 

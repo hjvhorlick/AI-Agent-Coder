@@ -182,7 +182,7 @@ function summarizeTool(tool: string, rawInp: unknown): string {
   }
   if (tool === "bash") {
     const cmd = pick("command").replace(/\n/g, " ");
-    return `Ran: ${cmd.slice(0, 140)}${cmd.length > 140 ? "…" : ""}`;
+    return `Ran command: ${cmd.slice(0, 140)}${cmd.length > 140 ? "…" : ""}`;
   }
   if (tool === "grep") {
     const p = pick("path");

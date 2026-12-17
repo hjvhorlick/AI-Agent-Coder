@@ -132,6 +132,14 @@ app.get("/api/status", (_req, res) => {
   res.json(service.getStatus());
 });
 
+app.post("/api/selftest", async (_req, res) => {
+  try {
+    res.json(await service.runSelfTest());
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
 app.get("/api/models", async (req, res) => {
   try {
     const refresh = req.query.refresh === "1";

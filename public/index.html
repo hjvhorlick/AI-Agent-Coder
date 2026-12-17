@@ -75,8 +75,7 @@
         <div id="previewPlaceholder" class="placeholder">
           <div class="placeholder-icon">🚀</div>
           <p><strong>See your app live, right here.</strong><br>
-          This starts your project (a website with an <code>index.html</code>, or an app with an npm <code>dev</code> script)
-          so you can click around and check that everything works.</p>
+          This starts your project so you can click around and check that everything works.</p>
           <button class="btn primary small" type="button" id="previewStartBtn2">▶ Run my app</button>
         </div>
         <iframe id="previewFrame" title="Live preview of your project" hidden></iframe>
@@ -102,8 +101,10 @@
           <button id="guideDismiss" class="btn ghost small" type="button" title="Hide this guide">✕</button>
         </div>
         <div id="guideSteps"></div>
+        <div class="guide-selftest"><button id="selfTestBtn" class="btn secondary small" type="button">🧪 Check that everything works</button></div>
       </div>
 
+      <div id="selfTestResults" class="selftest-results" hidden></div>
       <div id="messages" class="messages" aria-live="polite">
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">🤖</div>
@@ -176,8 +177,8 @@
         <select id="modelFilter" aria-label="Filter models">
           <option value="all">All models</option>
           <option value="free">FREE models only</option>
-          <option value="tools">Coding-ready (tool use)</option>
-          <option value="free-tools">FREE + coding-ready</option>
+          <option value="tools">Can edit files &amp; code</option>
+          <option value="free-tools">FREE + can code</option>
         </select>
         <button id="refreshModelsBtn2" class="btn secondary small" type="button">↻ Refresh list</button>
         <span id="modelsMeta" class="hint"></span>
@@ -212,6 +213,7 @@
       <h2>Your setup at a glance</h2>
       <div class="side-row"><span id="dotModels" class="dot"></span><span id="sideModels">Models: not loaded yet</span></div>
       <div class="side-row"><span id="dotOpenCode" class="dot"></span><span id="sideOpenCode">AI engine: checking…</span></div>
+      <div class="row"><button id="selfTestBtn2" class="btn secondary small" type="button">🧪 Check that everything works</button></div>
     </div>
 
     <div class="card">

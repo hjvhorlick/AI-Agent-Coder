@@ -27,6 +27,8 @@ OpenCode for you — **no terminal required**, and **no AI runs on your computer
    it in the Windows dialog.
 2. **Install the AI engine** — if Step 2 of the guide (above the chat) is unticked,
    click **Install for me**. One click; progress shows in “What the AI is doing”.
+   Not sure something works? Click **🧪 Check that everything works** in the guide
+   or in Settings for a plain-English health check.
 3. **Tell the AI what you want** in the big chat box and press **Send** — or tap a
    suggestion chip like “Test my app & fix problems”. The AI edits files, runs
    commands and tests your app itself. **Auto (FREE) mode** is on by default, so a

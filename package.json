@@ -9,7 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test tests/redact.test.ts tests/settings.test.ts tests/secretStore.test.ts tests/folderPicker.test.ts tests/serviceGuards.test.ts"
+    "test": "tsx --test tests/redact.test.ts tests/settings.test.ts tests/secretStore.test.ts tests/folderPicker.test.ts tests/serviceGuards.test.ts tests/proxyHeaders.test.ts"
   },
   "dependencies": {
     "@types/express": "^5.0.6",

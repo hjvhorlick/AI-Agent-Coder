@@ -6,6 +6,7 @@ import express, { NextFunction, Request, Response } from "express";
 import { defaultSecretStore } from "./src/secretStore.js";
 import { AppService, ServiceError } from "./src/service.js";
 import { appDataDir, SettingsStore } from "./src/settings.js";
+import { isBlockedProxyHeader } from "./src/proxyHeaders.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || "127.0.0.1";
@@ -106,7 +107,7 @@ app.use("/preview", (req, res) => {
     (proxyRes) => {
       res.status(proxyRes.statusCode || 200);
       for (const [k, v] of Object.entries(proxyRes.headers)) {
-        if (v !== undefined && k.toLowerCase() !== "transfer-encoding") {
+        if (v !== undefined && !isBlockedProxyHeader(k)) {
           res.setHeader(k, v);
         }
       }
@@ -326,6 +327,56 @@ app.use((_req, res) => {
   res.status(404).json({ error: "Not found." });
 });
 
-app.listen(PORT, HOST, () => {
+const httpServer = app.listen(PORT, HOST, () => {
   console.log(`AI Coding Assistant listening on http://${HOST}:${PORT}`);
+});
+
+// WebSocket upgrade proxy (dev-server HMR / live reload inside the preview).
+httpServer.on("upgrade", (req, socket, head) => {
+  const targetBase = service.preview.getTargetUrl();
+  if (!targetBase) {
+    socket.destroy();
+    return;
+  }
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(req.url || "/", targetBase);
+  } catch {
+    socket.destroy();
+    return;
+  }
+  const proxyReq = http.request(
+    {
+      hostname: targetUrl.hostname,
+      port: Number(targetUrl.port),
+      path: targetUrl.pathname + targetUrl.search,
+      method: req.method,
+      headers: { ...req.headers, host: targetUrl.host },
+    },
+    (proxyRes) => {
+      socket.write(
+        `HTTP/1.1 ${proxyRes.statusCode || 502} ${proxyRes.statusMessage || ""}\r\n` +
+          Object.entries(proxyRes.headers)
+            .filter(([k, v]) => v !== undefined && !isBlockedProxyHeader(k))
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
+            .join("\r\n") +
+          "\r\n\r\n"
+      );
+      proxyRes.pipe(socket);
+    }
+  );
+  proxyReq.on("upgrade", (proxyRes, proxySocket, proxyHead) => {
+    const lines = [`HTTP/1.1 ${proxyRes.statusCode || 101} Switching Protocols`];
+    for (const [k, v] of Object.entries(proxyRes.headers)) {
+      if (v !== undefined && !isBlockedProxyHeader(k)) {
+        lines.push(`${k}: ${Array.isArray(v) ? v.join(", ") : v}`);
+      }
+    }
+    socket.write(lines.join("\r\n") + "\r\n\r\n");
+    if (proxyHead && proxyHead.length) proxySocket.write(proxyHead);
+    proxySocket.pipe(socket);
+    socket.pipe(proxySocket);
+  });
+  proxyReq.on("error", () => socket.destroy());
+  proxyReq.end();
 });

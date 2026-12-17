@@ -294,7 +294,7 @@ export class HFClient {
   protected readonly base: string;
   protected readonly providerLabel: string;
 
-  constructor(timeoutSec = 30, routerBase = ROUTER_BASE, providerLabel = "Hugging Face") {
+  constructor(timeoutSec = 30, routerBase = process.env.HF_ROUTER_BASE || ROUTER_BASE, providerLabel = "Hugging Face") {
     this.timeoutMs = timeoutSec * 1000;
     this.base = routerBase.replace(/\/+$/, "");
     this.providerLabel = providerLabel;
@@ -360,7 +360,7 @@ export class HFClient {
   }
 
   async validateToken(token: string): Promise<{ name: string }> {
-    const payload = await this.requestJson("GET", WHOAMI_URL, token);
+    const payload = await this.requestJson("GET", process.env.HF_WHOAMI_URL || WHOAMI_URL, token);
     if (!payload || typeof payload !== "object") {
       throw new HFError("Hugging Face returned an unreadable response.");
     }

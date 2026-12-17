@@ -61,7 +61,7 @@ export function parseOpenRouterPayload(payload: unknown): ModelInfo[] {
 
 export class OpenRouterClient extends HFClient {
   constructor(timeoutSec = 30) {
-    super(timeoutSec, OPENROUTER_BASE, "OpenRouter");
+    super(timeoutSec, process.env.OPENROUTER_BASE_URL || OPENROUTER_BASE, "OpenRouter");
   }
 
   override async listModels(): Promise<ModelInfo[]> {

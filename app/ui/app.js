@@ -165,7 +165,8 @@ function updateComposerHint() {
   const bits = [];
   bits.push(s.hf_model ? `Model: ${s.hf_model}` : "No model chosen");
   bits.push(s.project_dir ? `Project: ${s.project_dir.split(/[\\/]/).pop()}` : "No project chosen");
-  if (!st.has_token) bits.push("Add your token in Settings");
+  const isHfModel = !s.hf_model || s.hf_model.startsWith("huggingface/");
+  if (!st.has_token && isHfModel) bits.push("Add your HF token in Settings (or pick an OpenCode FREE model)");
   if (!st.opencode.found && !st.opencode.pending) bits.push("OpenCode not installed");
   $("composerHint").textContent = bits.join(" · ");
 }
@@ -188,25 +189,29 @@ function populateModelSelects() {
   sel.innerHTML = "";
   for (const m of state.models) {
     const o = document.createElement("option");
-    o.value = m.id; o.textContent = modelOptionLabel(m);
+    o.value = m.opencode_spec || m.id; o.textContent = modelOptionLabel(m);
     sel.appendChild(o);
   }
   if (current) sel.value = current;
 
+  // Compare/Test calls the HF API directly, so its picker only lists
+  // Hugging Face models (OpenCode free models run via Chat instead).
+  const hfModels = state.models.filter((m) => (m.provider || "huggingface") === "huggingface");
   const picker = $("comparePicker");
   const chosen = new Set([...picker.selectedOptions].map((o) => o.value));
   picker.innerHTML = "";
-  for (const m of state.models) {
+  for (const m of hfModels) {
     const o = document.createElement("option");
     o.value = m.id; o.textContent = modelOptionLabel(m);
     if (chosen.has(m.id)) o.selected = true;
     picker.appendChild(o);
   }
-  if (!chosen.size && state.models.length) {
-    // default: current model + first FREE coding-ready alternative
-    const first = state.models.find((m) => m.id === (state.selectedModel || "")) || state.models[0];
-    const alt = state.models.find((m) => m.id !== first.id && m.is_free && m.supports_tools)
-      || state.models.find((m) => m.id !== first.id);
+  if (!chosen.size && hfModels.length) {
+    // default: current HF model (if any) + first FREE coding-ready alternative
+    const curSpec = state.selectedModel || "";
+    const first = hfModels.find((m) => m.opencode_spec === curSpec) || hfModels[0];
+    const alt = hfModels.find((m) => m.id !== first.id && m.is_free && m.supports_tools)
+      || hfModels.find((m) => m.id !== first.id);
     [first, alt].filter(Boolean).forEach((m) => {
       const o = picker.querySelector(`option[value="${CSS.escape(m.id)}"]`);
       if (o) o.selected = true;
@@ -259,10 +264,11 @@ function renderModelCards() {
       <div class="mc-meta">${m.context_length ? `<span class="prov">Context ${fmtCtx(m.context_length)}</span>` : ""}
         ${m.throughput ? `<span class="prov">${Math.round(m.throughput)} tok/s</span>` : ""}</div>
       <div class="providers">${providers}</div>
+      ${m.note ? `<div class="mc-price">${esc(m.note)}</div>` : ""}
       <div class="mc-actions">
-        <button class="btn ${state.selectedModel === m.id ? "secondary" : "primary"}" data-use="${esc(m.id)}">
-          ${state.selectedModel === m.id ? "✓ Selected" : "Use this model"}</button>
-        <button class="btn secondary" data-test="${esc(m.id)}">Test</button>
+        <button class="btn ${state.selectedModel === (m.opencode_spec || m.id) ? "secondary" : "primary"}" data-use="${esc(m.opencode_spec || m.id)}">
+          ${state.selectedModel === (m.opencode_spec || m.id) ? "✓ Selected" : "Use this model"}</button>
+        ${(m.provider || "huggingface") === "huggingface" ? `<button class="btn secondary" data-test="${esc(m.id)}">Test</button>` : ""}
       </div>`;
     frag.appendChild(card);
   }

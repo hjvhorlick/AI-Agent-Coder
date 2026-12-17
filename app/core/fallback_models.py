@@ -21,3 +21,44 @@ _FALLBACK_IDS: list[str] = [
 
 def fallback_model_ids() -> list[str]:
     return list(_FALLBACK_IDS)
+
+
+# OpenCode's built-in free models (served by OpenCode itself, no HF token
+# or account needed, inside OpenCode only). They are free "for a limited
+# time" and the list rotates — if one id is retired, OpenCode reports it
+# and the user picks another. Some free models may keep/log prompts to
+# improve the model, so the note warns against sending secrets to them.
+_OPENCODE_FREE: list[tuple[str, int | None]] = [
+    ("big-pickle", 200_000),
+    ("deepseek-v4.1-flash-free", 200_000),
+    ("seaglass-alpha-free", 1_048_576),
+    ("iceman-free", 262_144),
+    ("tidepool-alpha-free", None),
+]
+_OPENCODE_FREE_NOTE = (
+    "OpenCode built-in FREE model (limited time, no key needed). "
+    "Some free models may log prompts — don't send secrets."
+)
+
+
+def build_opencode_free_models():
+    """ModelInfo entries for OpenCode's built-in free models."""
+    from .hf_client import ModelInfo, ProviderInfo
+
+    models = []
+    for model_id, context in _OPENCODE_FREE:
+        models.append(ModelInfo(
+            id=model_id,
+            provider="opencode",
+            note=_OPENCODE_FREE_NOTE,
+            providers=[ProviderInfo(
+                provider="opencode",
+                status="live",
+                context_length=context,
+                input_price=0.0,
+                output_price=0.0,
+                is_free=True,
+                supports_tools=True,
+            )],
+        ))
+    return models

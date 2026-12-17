@@ -133,6 +133,13 @@ class TestBuildCommand(unittest.TestCase):
             self.assertIn("--auto", cmd)
             self.assertEqual(cmd[-1], "do the thing")
 
+    def test_full_spec_passthrough_for_opencode_free_models(self):
+        with tempfile.TemporaryDirectory() as td:
+            info = make_info(Path(td))
+            cmd = OpenCodeRunner().build_command(info, "x", "opencode/big-pickle")
+            self.assertIn("opencode/big-pickle", cmd)
+            self.assertNotIn("huggingface/opencode/big-pickle", cmd)
+
     def test_plan_agent_never_gets_auto(self):
         with tempfile.TemporaryDirectory() as td:
             info = make_info(Path(td))

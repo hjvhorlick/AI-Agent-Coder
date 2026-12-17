@@ -104,6 +104,10 @@ it yourself with `npm install -g opencode-ai` and click **Detect**.
 - Paid models are billed at the **provider’s own price** through your Hugging
   Face account; Hugging Face adds no markup. Prices in the app are USD per
   **1M tokens** (input / output), taken live from the router catalogue.
+- **OpenCode’s built-in FREE models** are listed first in the app (badged
+  `opencode`). They run inside OpenCode with **no Hugging Face token or credits
+  needed**, free for a limited time. Some free models may log prompts to improve
+  the model — check each model’s terms in OpenCode and don’t send secrets to them.
 - **Free Hugging Face accounts no longer include monthly inference credits**
   (changed October 2026). Paid models need purchased credits
   (*huggingface.co → Settings → Billing*), or **PRO** ($9/month, includes

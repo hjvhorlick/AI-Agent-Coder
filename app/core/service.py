@@ -127,6 +127,23 @@ class AppService:
             self._messages.append(msg)
             return msg
 
+    _KNOWN_PROVIDERS = ("huggingface", "opencode", "openrouter")
+
+    @classmethod
+    def _model_key(cls, value: str) -> str:
+        """Normalize a stored/passed model value to a full OpenCode spec.
+        Bare ids are legacy Hugging Face ids: 'org/model' -> 'huggingface/org/model'."""
+        v = (value or "").strip()
+        if not v:
+            return ""
+        head = v.split("/", 1)[0]
+        return v if head in cls._KNOWN_PROVIDERS else f"huggingface/{v}"
+
+    @classmethod
+    def _provider_of(cls, value: str) -> str:
+        key = cls._model_key(value)
+        return key.split("/", 1)[0] if "/" in key else "huggingface"
+
     def _info(self) -> OpenCodeInfo:
         with self._lock:
             return self._opencode_info
@@ -159,10 +176,13 @@ class AppService:
                     "count": len(self._model_cache["models"]),
                     "free_count": sum(1 for m in self._model_cache["models"] if m.is_free),
                 }
+            settings_dict = settings.to_dict()
+            if settings_dict.get("hf_model"):
+                settings_dict["hf_model"] = self._model_key(settings_dict["hf_model"])
             return {
                 "has_token": self._token is not None,
                 "token_storage": self._secrets.description,
-                "settings": settings.to_dict(),
+                "settings": settings_dict,
                 "opencode": {**info.to_dict(), "pending": not detected},
                 "opencode_installing": installing,
                 "running": self._running,
@@ -272,12 +292,21 @@ class AppService:
                 "error": f"Couldn't fetch the live model list ({exc.message}) Showing a built-in offline list.",
             }
         payload["fetched_at_ts"] = time.time()
+        # OpenCode's built-in free models always lead the list: they need
+        # no HF token or credits and are genuinely FREE (limited time).
+        merged: list[ModelInfo] = []
+        seen: set[str] = set()
+        for m in fallback_models.build_opencode_free_models() + list(payload["models"]):
+            if m.opencode_spec not in seen:
+                seen.add(m.opencode_spec)
+                merged.append(m)
+        payload = {**payload, "models": merged}
         with self._lock:
             self._model_cache = payload
-            selected = self._settings_store.get().hf_model
-            ids = {m.id for m in payload["models"]}
-        if selected not in ids and payload["models"]:
-            self._apply_model(payload["models"][0].id, configure=False)
+            selected = self._model_key(self._settings_store.get().hf_model)
+            specs = {m.opencode_spec for m in merged}
+        if selected not in specs and merged:
+            self._apply_model(merged[0].opencode_spec, configure=False)
         return self._models_payload(payload)
 
     def _models_payload(self, cache: dict, keep_ts: bool = False) -> dict:
@@ -289,34 +318,40 @@ class AppService:
         }
 
     def _apply_model(self, model_id: str, configure: bool = True) -> None:
-        self._settings_store.update(hf_model=model_id)
+        spec = self._model_key(model_id)
+        self._settings_store.update(hf_model=spec)
         with self._lock:
-            key = (self._settings_store.get().project_dir, model_id)
+            key = (self._settings_store.get().project_dir, spec)
             if self._session_key != key:
                 self._session_key = key
                 if configure:
                     self._session_id = ""
         info = self._info()
-        if configure and info.found and model_id:
+        # Only Hugging Face models get registered in OpenCode's config;
+        # built-in opencode free models are already in its catalogue.
+        if configure and info.found and spec and self._provider_of(spec) == "huggingface":
+            bare_id = spec.split("/", 1)[1]
             try:
                 for w in self._runner.ensure_model_config(
-                        info, model_id, self._settings_store.get().bill_to_org):
+                        info, bare_id, self._settings_store.get().bill_to_org):
                     self._append_activity("info", w)
             except Exception:
                 pass
 
     def select_model(self, model_id: str) -> dict:
-        model_id = (model_id or "").strip()
-        if not model_id:
+        spec = self._model_key(model_id)
+        if not spec:
             raise ServiceError("Choose a model first.")
         # Reject typos that aren't in the (possibly cached) catalogue.
         with self._lock:
             cache = self._model_cache
-        if cache and model_id not in {m.id for m in cache["models"]}:
-            raise ServiceError(f"Unknown model '{model_id}'. Refresh the model list and try again.")
-        self._apply_model(model_id, configure=True)
-        self._append_activity("info", f"Model set to {model_id} (applies to the next message).")
-        return {"ok": True, "model": model_id}
+        if cache:
+            known = {m.opencode_spec for m in cache["models"]} | {m.id for m in cache["models"]}
+            if spec not in known and (model_id or "").strip() not in known:
+                raise ServiceError(f"Unknown model '{model_id}'. Refresh the model list and try again.")
+        self._apply_model(spec, configure=True)
+        self._append_activity("info", f"Model set to {spec} (applies to the next message).")
+        return {"ok": True, "model": spec}
 
     # -- settings -----------------------------------------------------------------------
     def update_settings(self, body: dict) -> dict:
@@ -339,7 +374,7 @@ class AppService:
         resolved = str(p.resolve())
         self._settings_store.update(project_dir=resolved)
         with self._lock:
-            key = (resolved, self._settings_store.get().hf_model)
+            key = (resolved, self._model_key(self._settings_store.get().hf_model))
             if self._session_key != key:
                 self._session_key = key
                 self._session_id = ""
@@ -356,21 +391,25 @@ class AppService:
                 raise ServiceError("A task is already running. Stop it before sending another.")
             settings = self._settings_store.get()
             token = self._token
-        if not token:
+        model_spec = self._model_key(settings.hf_model)
+        provider = self._provider_of(model_spec)
+        # OpenCode's built-in free models need no token at all; Hugging
+        # Face models need the saved HF token.
+        if provider == "huggingface" and not token:
             raise ServiceError("Add your Hugging Face token in Settings first "
-                               "(it powers both model tests and OpenCode).")
+                               "(or pick an OpenCode FREE model, which needs no token).")
         if agent is None:
             agent = settings.agent
         if agent not in ("build", "plan"):
             raise ServiceError("Agent must be 'build' or 'plan'.")
-        if not settings.hf_model:
-            raise ServiceError("Choose a Hugging Face model first.")
+        if not model_spec:
+            raise ServiceError("Choose a model first.")
         if not settings.project_dir or not Path(settings.project_dir).is_dir():
             raise ServiceError("Choose a project folder first.")
         info = self._require_opencode()
 
         with self._lock:
-            key = (settings.project_dir, settings.hf_model)
+            key = (settings.project_dir, model_spec)
             if self._session_key != key:
                 self._session_key = key
                 self._session_id = ""
@@ -380,23 +419,26 @@ class AppService:
             self._running = True
 
         # Keep OpenCode's own credential/config in sync (best effort).
-        for w in self._runner.ensure_auth(info, token):
-            self._append_activity("info", w)
-        for w in self._runner.ensure_model_config(info, settings.hf_model, settings.bill_to_org):
-            self._append_activity("info", w)
+        if provider == "huggingface":
+            for w in self._runner.ensure_auth(info, token):
+                self._append_activity("info", w)
+            bare_id = model_spec.split("/", 1)[1]
+            for w in self._runner.ensure_model_config(info, bare_id, settings.bill_to_org):
+                self._append_activity("info", w)
 
         self._append_message("user", prompt)
         self._append_activity(
             "info",
-            f"Started OpenCode ({agent} agent) with {settings.hf_model} in {settings.project_dir}")
+            f"Started OpenCode ({agent} agent) with {model_spec} in {settings.project_dir}")
 
         def worker():
             result_reply = ""
             try:
                 handle = self._runner.start(
                     info, settings.project_dir, prompt,
-                    model_id=settings.hf_model, agent=agent,
-                    session_id=session_id, token=token,
+                    model_id=model_spec, agent=agent,
+                    session_id=session_id,
+                    token=token if provider == "huggingface" else "",
                     auto_approve=settings.auto_approve)
                 with self._lock:
                     self._handle = handle
@@ -479,11 +521,15 @@ class AppService:
             cache = self._model_cache
         if cache:
             for m in cache["models"]:
-                if m.id == model_id:
+                if m.id == model_id or m.opencode_spec == self._model_key(model_id):
                     return m
         return None
 
     def test_model(self, model_id: str, prompt: str) -> dict:
+        if self._provider_of(model_id) != "huggingface":
+            raise ServiceError(
+                "OpenCode built-in free models run through OpenCode, not the direct "
+                "test API — use them from the Chat view instead.")
         with self._lock:
             token = self._token
         if not token:

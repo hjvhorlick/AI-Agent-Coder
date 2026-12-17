@@ -100,9 +100,14 @@ class TestModels(ServiceFixture):
             service, *_ = self.make_service(td)
             data = service.list_models()
             self.assertEqual(data["source"], "live")
-            # settings should have been auto-pointed at the top-ranked model
+            # OpenCode's built-in free models lead the merged list and the
+            # default selection points at the first of them.
             self.assertEqual(service.get_status()["settings"]["hf_model"],
-                             "openai/gpt-oss-120b")
+                             "opencode/big-pickle")
+            first = data["models"][0]
+            self.assertEqual(first["provider"], "opencode")
+            self.assertTrue(first["is_free"])
+            self.assertEqual(first["opencode_spec"], "opencode/big-pickle")
             free_ids = [m["id"] for m in data["models"] if m["is_free"]]
             self.assertIn("openai/gpt-oss-120b", free_ids)
             self.assertIn("some/chat-model", free_ids)
@@ -115,7 +120,10 @@ class TestModels(ServiceFixture):
                 service.select_model("nope/not-real")
             service.select_model("expensive/big-model")  # known id works
             self.assertEqual(service.get_status()["settings"]["hf_model"],
-                             "expensive/big-model")
+                             "huggingface/expensive/big-model")
+            service.select_model("opencode/deepseek-v4.1-flash-free")
+            self.assertEqual(service.get_status()["settings"]["hf_model"],
+                             "opencode/deepseek-v4.1-flash-free")
 
     def test_fallback_when_hf_unreachable_and_cache_empty(self):
         class BrokenHF(FakeHFClient):
@@ -126,9 +134,11 @@ class TestModels(ServiceFixture):
             data = service.list_models()
             self.assertEqual(data["source"], "fallback")
             self.assertTrue(data["models"])
-            # curated first entry becomes the default (and does not crash)
+            # OpenCode free models lead even the offline list
             self.assertEqual(service.get_status()["settings"]["hf_model"],
-                             "Qwen/Qwen2.5-Coder-32B-Instruct")
+                             "opencode/big-pickle")
+            self.assertTrue(any(m["id"] == "Qwen/Qwen2.5-Coder-32B-Instruct"
+                                for m in data["models"]))
 
 
 class TestProject(ServiceFixture):
@@ -166,7 +176,7 @@ class TestCodingRun(ServiceFixture):
             self.assertIn("main.py", activity_text)
             self.assertEqual(service._last_run["session_id"], "ses_42")
             run_cmd = factory.run_procs[-1].cmd
-            self.assertIn("huggingface/openai/gpt-oss-120b", run_cmd)
+            self.assertIn("opencode/big-pickle", run_cmd)
 
             # second message continues the captured session
             service.start_task("And also add tests")
@@ -192,12 +202,28 @@ class TestCodingRun(ServiceFixture):
             service, factory, project, _ = self.make_service(td)
             service.list_models()
             service.select_project(str(project))
+            # An HF model still requires the token...
+            service.select_model("openai/gpt-oss-120b")
             with self.assertRaises(ServiceError) as ctx:
                 service.start_task("anything")
             self.assertIn("token", str(ctx.exception).lower())
             service.save_token("hf_valid")
             with self.assertRaises(ServiceError):
                 service.start_task("   ")
+
+    def test_opencode_free_model_needs_no_token(self):
+        with tempfile.TemporaryDirectory() as td:
+            service, factory, project, _ = self.make_service(td, lines=RUN_LINES)
+            service.list_models()
+            service.select_model("opencode/big-pickle")
+            service.select_project(str(project))
+            # no save_token call at all
+            result = service.start_task("Fix the bug")
+            self.assertTrue(result["ok"])
+            self.assertTrue(wait_until(lambda: not service.poll()["running"]))
+            run_cmd = factory.run_procs[-1].cmd
+            self.assertIn("opencode/big-pickle", run_cmd)
+            self.assertNotIn("HF_TOKEN", factory.kwargs[-1].get("env") or {})
 
 
 class TestTestAndCompare(ServiceFixture):

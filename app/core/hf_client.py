@@ -85,6 +85,16 @@ class ProviderInfo:
 class ModelInfo:
     id: str
     providers: list[ProviderInfo] = field(default_factory=list)
+    # Which OpenCode provider serves this model: "huggingface" (default,
+    # via Inference Providers) or "opencode" (OpenCode's built-in free
+    # models, served by OpenCode itself — no HF token required).
+    provider: str = "huggingface"
+    note: str = ""  # optional caveat shown in the UI (e.g. data-use terms)
+
+    @property
+    def opencode_spec(self) -> str:
+        """Full OpenCode model selector, e.g. 'huggingface/Qwen/...' or 'opencode/big-pickle'."""
+        return f"{self.provider}/{self.id}"
 
     # -- derived facts -------------------------------------------------
     @property
@@ -151,6 +161,9 @@ class ModelInfo:
     def to_dict(self) -> dict:
         return {
             "id": self.id,
+            "provider": self.provider,
+            "opencode_spec": self.opencode_spec,
+            "note": self.note,
             "is_free": self.is_free,
             "supports_tools": self.supports_tools,
             "context_length": self.context_length,

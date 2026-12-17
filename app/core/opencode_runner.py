@@ -302,7 +302,11 @@ class OpenCodeRunner:
         if info.supports("--standalone"):
             args.append("--standalone")
         if model_id and info.supports("--model"):
-            args += ["--model", f"{HF_PROVIDER_ID}/{model_id}"]
+            # Accept a bare HF model id ("org/model") or a full OpenCode
+            # spec ("huggingface/org/model", "opencode/big-pickle").
+            known = (f"{HF_PROVIDER_ID}/", "opencode/", "openrouter/")
+            spec = model_id if model_id.startswith(known) else f"{HF_PROVIDER_ID}/{model_id}"
+            args += ["--model", spec]
         if agent and info.supports("--agent"):
             args += ["--agent", agent]
         if info.supports("--format"):

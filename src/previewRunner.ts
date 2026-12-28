@@ -1,14 +1,19 @@
-import { ChildProcess, spawn } from "node:child_process";
+import { ChildProcess, spawn, spawnSync } from "node:child_process";
 import express from "express";
 import fs from "node:fs";
 import http from "node:http";
+import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
 import { whichExecutable } from "./opencodeRunner.js";
+import { loadProjectEnv } from "./projectEnv.js";
 
 const URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?[^\s"'<>]*/;
+const ANSI_RE = /\x1b\[[0-9;]*m/g;
 const START_TIMEOUT_MS = 60_000;
 const MAX_LOGS = 100;
+
+export type PreviewModePreference = "auto" | "dev" | "static";
 
 export interface PreviewStatus {
   state: "idle" | "starting" | "running" | "error" | "stopped";
@@ -17,6 +22,63 @@ export interface PreviewStatus {
   error: string;
   project: string;
   logs: string[];
+}
+
+function findFreePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+function killProcessTree(proc: ChildProcess, immediate = false): void {
+  const pid = proc.pid;
+  if (typeof pid === "number" && pid > 0) {
+    if (process.platform === "win32") {
+      try {
+        spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+        return;
+      } catch {
+        // fall through to proc.kill
+      }
+    } else {
+      try {
+        process.kill(-pid, immediate ? "SIGKILL" : "SIGTERM");
+      } catch {
+        try {
+          proc.kill(immediate ? "SIGKILL" : "SIGTERM");
+        } catch {
+          // ignore
+        }
+      }
+      if (!immediate) {
+        const killTimer = setTimeout(() => {
+          try {
+            process.kill(-pid, "SIGKILL");
+          } catch {
+            try {
+              proc.kill("SIGKILL");
+            } catch {
+              // already exited
+            }
+          }
+        }, 250);
+        killTimer.unref?.();
+      }
+      return;
+    }
+  }
+  try {
+    proc.kill(immediate ? "SIGKILL" : "SIGTERM");
+  } catch {
+    // ignore
+  }
 }
 
 export class PreviewRunner {
@@ -30,6 +92,17 @@ export class PreviewRunner {
   private proc: ChildProcess | null = null;
   private server: http.Server | null = null;
   private startedAt = 0;
+  private workspacePort = String(process.env.PORT || "3000");
+  private readonly spawnFn: typeof spawn;
+
+  constructor(spawnFn: typeof spawn = spawn) {
+    this.spawnFn = spawnFn;
+  }
+
+  setWorkspacePort(port: number | string): void {
+    const p = String(port || "").trim();
+    if (p && p !== "0") this.workspacePort = p;
+  }
 
   private appendLog(line: string): void {
     this.logs.push(line);
@@ -42,7 +115,7 @@ export class PreviewRunner {
     return this.targetUrl;
   }
 
-  async start(projectDir: string): Promise<PreviewStatus> {
+  async start(projectDir: string, preference: PreviewModePreference = "auto"): Promise<PreviewStatus> {
     await this.stop();
     const project = path.resolve(projectDir);
     this.project = project;
@@ -53,13 +126,24 @@ export class PreviewRunner {
     this.startedAt = Date.now();
 
     const staticRoot = PreviewRunner.findStaticRoot(project);
-    if (staticRoot) {
-      return await this.startStatic(staticRoot);
-    }
-
     const script = PreviewRunner.npmScript(project);
-    if (script) {
-      return this.startNpm(project, script);
+
+    if (preference === "static") {
+      if (staticRoot) return await this.startStatic(staticRoot);
+    } else if (preference === "dev") {
+      if (script) return await this.startNpm(project, script);
+    } else {
+      // Auto mode: prefer an npm dev/start script (Vite/React/Next/Express)
+      // even when a root index.html exists, otherwise fall back to static HTML.
+      if (script && (script === "dev" || script === "start" || !staticRoot)) {
+        return await this.startNpm(project, script);
+      }
+      if (staticRoot) {
+        return await this.startStatic(staticRoot);
+      }
+      if (script) {
+        return await this.startNpm(project, script);
+      }
     }
 
     this.state = "error";
@@ -79,11 +163,7 @@ export class PreviewRunner {
       this.state = "stopped";
     }
     if (proc) {
-      try {
-        proc.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
+      killProcessTree(proc);
     }
     if (server) {
       await new Promise<void>((resolve) => {
@@ -91,6 +171,22 @@ export class PreviewRunner {
       });
     }
     return this.status();
+  }
+
+  killSync(): void {
+    const proc = this.proc;
+    this.proc = null;
+    if (proc) {
+      killProcessTree(proc, true);
+    }
+    if (this.server) {
+      try {
+        this.server.close();
+      } catch {
+        // ignore
+      }
+      this.server = null;
+    }
   }
 
   status(): PreviewStatus {
@@ -109,7 +205,13 @@ export class PreviewRunner {
   }
 
   private static findStaticRoot(project: string): string | null {
-    for (const cand of [project, path.join(project, "public"), path.join(project, "dist")]) {
+    for (const cand of [
+      project,
+      path.join(project, "public"),
+      path.join(project, "dist"),
+      path.join(project, "build"),
+      path.join(project, "out"),
+    ]) {
       if (fs.existsSync(path.join(cand, "index.html"))) {
         return cand;
       }
@@ -117,26 +219,42 @@ export class PreviewRunner {
     return null;
   }
 
-  private static npmScript(project: string): string | null {
+  private static readScripts(project: string): Record<string, string> {
     const pkgPath = path.join(project, "package.json");
-    if (!fs.existsSync(pkgPath)) return null;
+    if (!fs.existsSync(pkgPath)) return {};
     try {
       const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as {
         scripts?: Record<string, string>;
       };
-      const scripts = parsed?.scripts ?? {};
-      for (const name of ["dev", "start", "preview", "serve"]) {
-        if (name in scripts) return name;
-      }
+      return parsed?.scripts ?? {};
     } catch {
-      return null;
+      return {};
+    }
+  }
+
+  private static npmScript(project: string): string | null {
+    const scripts = PreviewRunner.readScripts(project);
+    for (const name of ["dev", "start", "preview", "serve"]) {
+      if (name in scripts) return name;
     }
     return null;
   }
 
+  private static scriptHardcodesPort(scriptCmd: string, port: string): boolean {
+    if (!scriptCmd || !port) return false;
+    const escaped = port.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`\\bPORT\\s*=\\s*${escaped}\\b`).test(scriptCmd);
+  }
+
   private startStatic(root: string): Promise<PreviewStatus> {
     const app = express();
-    app.use(express.static(root));
+    app.use((_req, res, next) => {
+      res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+      next();
+    });
+    app.use(express.static(root, { etag: false, lastModified: false }));
     return new Promise((resolve) => {
       const srv = app.listen(0, "127.0.0.1", () => {
         const addr = srv.address();
@@ -152,7 +270,11 @@ export class PreviewRunner {
     });
   }
 
-  private startNpm(project: string, script: string): PreviewStatus {
+  private async startNpm(
+    project: string,
+    script: string,
+    opts: { forceProdEnv?: boolean; retried?: boolean } = {}
+  ): Promise<PreviewStatus> {
     const npm = whichExecutable("npm");
     if (!npm) {
       this.state = "error";
@@ -160,11 +282,37 @@ export class PreviewRunner {
         "Found package.json but Node.js/npm is not installed. Install Node.js LTS from nodejs.org, then try again.";
       return this.status();
     }
+    let freePort = 4173;
+    try {
+      freePort = await findFreePort();
+    } catch {
+      freePort = 4173;
+    }
+
+    const scripts = PreviewRunner.readScripts(project);
+    const assistantPort = this.workspacePort;
+
     let proc: ChildProcess;
     try {
-      proc = spawn(npm, ["run", script], {
+      const projectEnv = loadProjectEnv(project);
+      const effectivePort =
+        projectEnv.PORT && projectEnv.PORT !== "0" && projectEnv.PORT !== assistantPort
+          ? projectEnv.PORT
+          : String(freePort);
+
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...projectEnv,
+        PORT: effectivePort,
+      };
+      if (opts.forceProdEnv) {
+        childEnv.NODE_ENV = "production";
+      }
+
+      proc = this.spawnFn(npm, ["run", script], {
         cwd: project,
-        env: { ...process.env, PORT: "0" },
+        detached: process.platform !== "win32",
+        env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (err) {
@@ -179,13 +327,54 @@ export class PreviewRunner {
     this.appendLog(`Running: npm run ${script}`);
 
     const handleLine = (line: string) => {
-      const trimmed = line.trimEnd();
+      if (this.proc !== proc) return;
+      const trimmed = line.replace(ANSI_RE, "").trimEnd();
       if (!trimmed) return;
       this.appendLog(trimmed);
       if (!this.targetUrl) {
         const m = URL_RE.exec(trimmed);
         if (m) {
-          this.targetUrl = m[0].replace("0.0.0.0", "127.0.0.1").replace(/\/+$/, "");
+          const candidate = m[0].replace("0.0.0.0", "127.0.0.1").replace(/\/+$/, "");
+          let parsedPort = "";
+          try {
+            const parsed = new URL(candidate);
+            parsedPort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+            if (parsedPort === "0") return;
+          } catch {
+            return;
+          }
+
+          // Never proxy /preview/ back to AI Coding Assistant itself.
+          if (parsedPort === assistantPort) {
+            this.proc = null;
+            this.targetUrl = "";
+            this.publicUrl = "";
+            killProcessTree(proc, true);
+
+            const hasSafeStart =
+              !opts.retried &&
+              "start" in scripts &&
+              !PreviewRunner.scriptHardcodesPort(scripts.start || "", assistantPort);
+
+            if (hasSafeStart || (!opts.retried && script === "dev")) {
+              const nextScript = hasSafeStart ? "start" : script;
+              this.appendLog(
+                `Detected port ${assistantPort} conflict (workspace port) — retrying with 'npm run ${nextScript}' on a free preview port…`
+              );
+              this.startedAt = Date.now();
+              this.state = "starting";
+              setTimeout(() => {
+                void this.startNpm(project, nextScript, { forceProdEnv: true, retried: true });
+              }, 150);
+              return;
+            }
+
+            this.state = "error";
+            this.error = `This app tried to use port ${assistantPort}, which this workspace already uses. Ask the AI (or click Fix it for me) to make the server listen on process.env.PORT instead of hardcoded port ${assistantPort}.`;
+            return;
+          }
+
+          this.targetUrl = candidate;
           this.publicUrl = "/preview/";
           this.state = "running";
         }
@@ -199,12 +388,28 @@ export class PreviewRunner {
       readline.createInterface({ input: proc.stderr }).on("line", handleLine);
     }
 
-    proc.on("close", (code) => {
-      if (this.proc === proc && (this.state === "starting" || this.state === "running") && !this.targetUrl) {
-        this.state = "error";
-        this.error = `Preview process exited (code ${code ?? -1}) before serving a URL. See log.`;
-      } else if (this.proc === proc) {
+    proc.on("error", (err) => {
+      if (this.proc === proc) {
         this.proc = null;
+        this.targetUrl = "";
+        this.publicUrl = "";
+        this.state = "error";
+        this.error = `Preview failed to start: ${err.message}`;
+      }
+    });
+
+    proc.on("close", (code) => {
+      if (this.proc === proc) {
+        const hadUrl = Boolean(this.targetUrl);
+        this.proc = null;
+        if (this.state === "starting" || this.state === "running") {
+          this.targetUrl = "";
+          this.publicUrl = "";
+          this.state = "error";
+          this.error = hadUrl
+            ? `Preview stopped unexpectedly (exit ${code ?? -1}). See log.`
+            : `Preview process exited (code ${code ?? -1}) before serving a URL. See log.`;
+        }
       }
     });
 

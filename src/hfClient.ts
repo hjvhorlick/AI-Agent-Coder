@@ -1,14 +1,37 @@
 export const ROUTER_BASE = "https://router.huggingface.co/v1";
 export const WHOAMI_URL = "https://huggingface.co/api/whoami-v2";
 
-const STATUS_HINTS: Record<number, string> = {
+export const STATUS_HINTS: Record<number, string> = {
   401: "Hugging Face rejected the token (401). Create a fine-grained token with the 'Make calls to Inference Providers' permission.",
-  402: "No inference credit available (402). Free accounts have no included monthly Inference Providers credit — buy credits under Settings → Billing on huggingface.co, or upgrade to PRO. Models badged FREE need no credit.",
+  402: "Your Hugging Face Free account has no paid inference credits (402). Add a free OpenRouter key in ⚙ Settings to run coding tasks for $0 (no card needed), or add credits at huggingface.co/settings/billing.",
   403: "Forbidden (403). The token may lack the 'Make calls to Inference Providers' permission.",
   404: "Model not found on Inference Providers (404). Pick another model or refresh the list.",
   429: "Rate limited (429). Wait a few seconds and try again, or pick a different model.",
   503: "Model busy or temporarily unavailable (503). Wait a few seconds and retry.",
 };
+
+export function normalizeTokenInput(raw: string): string {
+  let s = (raw || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (/^bearer\s+/i.test(s)) {
+    s = s.replace(/^bearer\s+/i, "").trim();
+  }
+  return s;
+}
+
+export function formatHFStatusError(
+  status: number,
+  detail = "",
+  providerLabel = "Hugging Face"
+): string {
+  const hint = providerLabel === "Hugging Face" ? STATUS_HINTS[status] ?? "" : "";
+  if (hint) return hint;
+  const cleanDetail = detail.trim().slice(0, 300);
+  const base = `${providerLabel} request failed (${status}).`;
+  return cleanDetail ? `${base} ${cleanDetail}` : base;
+}
 
 export class HFError extends Error {
   readonly status: number | null;
@@ -305,9 +328,10 @@ export class HFClient {
     url: string,
     token?: string | null,
     body?: Record<string, unknown>,
-    timeoutMs?: number
+    timeoutMs?: number,
+    extraHeaders?: Record<string, string>
   ): Promise<unknown> {
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders };
     let serialized: string | undefined;
     if (body !== undefined) {
       serialized = JSON.stringify(body);
@@ -334,12 +358,7 @@ export class HFClient {
 
     const rawText = await resp.text();
     if (!resp.ok) {
-      const detail = rawText.slice(0, 300);
-      const hint = STATUS_HINTS[resp.status] ?? "";
-      let msg = hint || `${this.providerLabel} request failed (${resp.status}).`;
-      if (detail && !STATUS_HINTS[resp.status]) {
-        msg = `${msg} ${detail}`.trim();
-      }
+      const msg = formatHFStatusError(resp.status, rawText, this.providerLabel);
       throw new HFError(msg, resp.status);
     }
 
@@ -359,14 +378,110 @@ export class HFClient {
     return rankModels(models);
   }
 
-  async validateToken(token: string): Promise<{ name: string }> {
-    const payload = await this.requestJson("GET", WHOAMI_URL, token);
+  private async probeInferenceRouter(token: string): Promise<{ ok: boolean; warning?: string }> {
+    try {
+      const resp = await fetch(`${this.base}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          model: "Qwen/Qwen2.5-Coder-32B-Instruct",
+          messages: [{ role: "user", content: "hi" }],
+          max_tokens: 1,
+        }),
+        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 15_000)),
+      });
+      if (resp.status === 401 || resp.status === 403) {
+        return { ok: false };
+      }
+      if (resp.status === 402) {
+        return {
+          ok: true,
+          warning:
+            "Hugging Face token accepted, but your account currently has no Inference Providers credit (402). Add credits at huggingface.co/settings/billing or add a free OpenRouter key below.",
+        };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async validateToken(rawToken: string): Promise<{ name: string; warning?: string }> {
+    const token = normalizeTokenInput(rawToken);
+    if (/^https?:\/\//i.test(token)) {
+      throw new HFError(
+        "That looks like a URL rather than a Hugging Face token. Copy your secret token starting with hf_... from huggingface.co/settings/tokens.",
+        401
+      );
+    }
+    if (token.startsWith("sk-or-")) {
+      throw new HFError(
+        "That looks like an OpenRouter key (sk-or-...) — paste it in the OpenRouter API key box below instead.",
+        401
+      );
+    }
+    let payload: unknown;
+    try {
+      payload = await this.requestJson("GET", WHOAMI_URL, token);
+    } catch (err) {
+      if (err instanceof HFError && (err.status === 401 || err.status === 403)) {
+        const probe = await this.probeInferenceRouter(token);
+        if (probe.ok) {
+          return probe.warning
+            ? { name: "your Hugging Face account", warning: probe.warning }
+            : { name: "your Hugging Face account" };
+        }
+      }
+      throw err;
+    }
     if (!payload || typeof payload !== "object") {
       throw new HFError("Hugging Face returned an unreadable response.");
     }
     const rec = payload as Record<string, unknown>;
-    const name = rec.fullname || rec.name || "your account";
-    return { name: String(name) };
+    const name = String(rec.fullname || rec.name || "your account");
+    let warning: string | undefined;
+
+    const auth = rec.auth && typeof rec.auth === "object" ? (rec.auth as Record<string, unknown>) : null;
+    const accessToken =
+      auth?.accessToken && typeof auth.accessToken === "object"
+        ? (auth.accessToken as Record<string, unknown>)
+        : null;
+    if (accessToken) {
+      const role = String(accessToken.role || "").toLowerCase();
+      if (role === "read") {
+        warning =
+          `Token belongs to ${name}, but it is a Read-only token — Hugging Face Inference Providers requires a Fine-grained token with "Make calls to Inference Providers" enabled.`;
+      } else if (role === "finegrained") {
+        const fg =
+          accessToken.fineGrained && typeof accessToken.fineGrained === "object"
+            ? (accessToken.fineGrained as Record<string, unknown>)
+            : null;
+        if (fg) {
+          const globalPerms = Array.isArray(fg.global) ? fg.global.map(String) : [];
+          const scoped = Array.isArray(fg.scoped) ? fg.scoped : [];
+          const scopedPerms = scoped.flatMap((s) =>
+            s && typeof s === "object" && Array.isArray((s as Record<string, unknown>).permissions)
+              ? ((s as Record<string, unknown>).permissions as unknown[]).map(String)
+              : []
+          );
+          const allPerms = new Set([...globalPerms, ...scopedPerms]);
+          if (
+            allPerms.size > 0 &&
+            !allPerms.has("inference.serverless.write") &&
+            !allPerms.has("inference.endpoints.write")
+          ) {
+            warning =
+              `Token belongs to ${name}, but it is missing the "Make calls to Inference Providers" permission — enable it on huggingface.co/settings/tokens or inference calls will return 403.`;
+          }
+        }
+      }
+    }
+
+    return warning ? { name, warning } : { name };
   }
 
   async chatCompletion(
@@ -375,7 +490,8 @@ export class HFClient {
     messages: Array<{ role: string; content: string }>,
     maxTokens = 800,
     temperature = 0.2,
-    timeoutSec = 120
+    timeoutSec = 120,
+    billToOrg = ""
   ): Promise<ChatResult> {
     const body = {
       model: modelId,
@@ -385,12 +501,14 @@ export class HFClient {
       stream: false,
     };
     const started = Date.now();
+    const extraHeaders = billToOrg ? { "X-HF-Bill-To": billToOrg } : undefined;
     const payload = await this.requestJson(
       "POST",
       `${this.base}/chat/completions`,
-      token,
+      normalizeTokenInput(token),
       body,
-      timeoutSec * 1000
+      timeoutSec * 1000,
+      extraHeaders
     );
     const latencyMs = Date.now() - started;
     const text = extractMessageText(payload);

@@ -1,4 +1,4 @@
-import { HFClient, HFError, ModelInfo, ProviderInfo, rankModels } from "./hfClient.js";
+import { HFClient, HFError, ModelInfo, normalizeTokenInput, ProviderInfo, rankModels } from "./hfClient.js";
 
 export const OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 export const FREE_NOTE = "OpenRouter FREE variant (free key needed; daily cap applies)";
@@ -69,8 +69,50 @@ export class OpenRouterClient extends HFClient {
     return rankModels(parseOpenRouterPayload(payload));
   }
 
-  async validateKey(token: string): Promise<{ label: string }> {
-    const payload = await this.requestJson("GET", `${this.base}/auth/key`, token);
+  private async isProvisioningKey(token: string): Promise<boolean> {
+    try {
+      const resp = await fetch(`${this.base}/keys`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 10_000)),
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async validateKey(rawToken: string): Promise<{ label: string }> {
+    const token = normalizeTokenInput(rawToken);
+    if (/^https?:\/\//i.test(token)) {
+      throw new HFError(
+        "That looks like a URL rather than an OpenRouter API key. Go to openrouter.ai/settings/keys, create an API key, and paste the sk-or-... value here.",
+        401
+      );
+    }
+    if (token.startsWith("hf_")) {
+      throw new HFError(
+        "That looks like a Hugging Face token (hf_...) — paste it in the Hugging Face token box above instead.",
+        401
+      );
+    }
+    let payload: unknown;
+    try {
+      payload = await this.requestJson("GET", `${this.base}/key`, token);
+    } catch (err) {
+      if (err instanceof HFError && (err.status === 401 || err.status === 403)) {
+        if (await this.isProvisioningKey(token)) {
+          throw new HFError(
+            "That is an OpenRouter Provisioning (Management) key for /api/v1/keys, which cannot run AI models. Go to openrouter.ai/settings/keys and create a regular API key (sk-or-v1-...) instead.",
+            403
+          );
+        }
+      }
+      throw err;
+    }
     const data =
       payload && typeof payload === "object"
         ? (payload as Record<string, unknown>).data

@@ -13,113 +13,333 @@
 <div class="app">
   <!-- ================= TOP BAR (slim) ================= -->
   <header class="topbar">
-    <button id="toggleFilesBtn" class="icon-btn" type="button" title="Toggle file explorer">☰</button>
+    <button id="toggleFilesBtn" class="icon-btn" type="button" title="Show or hide app files">☰</button>
     <div class="brand-mini"><span class="brand-mark">◈</span><span class="brand-name">AI Coding Assistant</span></div>
     <span class="inline project-box">
-      <input id="projectPath" type="text" placeholder="Choose a project folder…" aria-label="Project folder path">
-      <button id="browseProjectBtn" class="btn secondary small" type="button">Browse…</button>
+      <button id="newAppBtn" class="btn primary small" type="button" title="Type an app name to create its folder automatically">+ New App</button>
+      <select id="appSwitcher" class="app-switcher" aria-label="Active app" title="Switch between your apps">
+        <option value="">No app yet — click + New App</option>
+      </select>
     </span>
     <select id="modelSelect" class="model-select" aria-label="Model" title="Auto (FREE) picks an available free model for you"></select>
     <button id="refreshModelsBtn" class="btn secondary small" type="button" title="Refresh model list">↻</button>
-    <select id="agentSelect" class="agent-select" aria-label="OpenCode agent" title="Build edits code · Plan is read-only">
-      <option value="build">Build</option>
-      <option value="plan">Plan</option>
+    <select id="agentSelect" class="agent-select" aria-label="Assistant mode" title="Make changes edits your app · Ask only answers questions without editing files">
+      <option value="build">Make changes</option>
+      <option value="plan">Ask only (no edits)</option>
     </select>
     <span class="spacer"></span>
     <button id="setupChip" class="chip warn" type="button" hidden></button>
-    <button id="topPreviewBtn" class="btn primary small" type="button">▶ Preview</button>
+    <button id="topPreviewBtn" class="btn primary small" type="button" title="Open your app in a full-window exact demo preview">⛶ Demo Preview</button>
+    <button id="openTemplatesBtn" class="btn secondary small" type="button" title="Browse visual website templates with ready-made prompts">🎨 Templates</button>
+    <button id="openGuideBtn" class="btn secondary small" type="button" title="Step-by-step plain-English guide for turning your idea into a working app">🧭 Guide</button>
     <button class="btn secondary small" type="button" data-open-drawer="models">Models</button>
     <button class="btn secondary small" type="button" data-open-drawer="compare">Compare</button>
     <button class="btn secondary small" type="button" data-open-drawer="settings">⚙ Settings</button>
-    <button id="toggleChatBtn" class="icon-btn" type="button" title="Toggle chat panel">💬</button>
+    <button id="toggleChatBtn" class="icon-btn" type="button" title="Toggle AI Coder panel">⚡</button>
   </header>
 
   <!-- ================= WORKSPACE ================= -->
   <div class="workspace" id="workspace">
-    <!-- Files -->
+    <!-- Files (open by default for coding) -->
     <aside class="panel files-panel" id="filesPanel">
       <div class="panel-head">
         <strong>Files</strong>
+        <span class="spacer"></span>
+        <button id="newFileBtn" class="btn ghost small" type="button" title="Create a new file">+ File</button>
+        <button id="newFolderBtn" class="btn ghost small" type="button" title="Create a new folder">+ Dir</button>
         <button id="refreshTreeBtn" class="btn ghost small" type="button" title="Refresh file list">↻</button>
       </div>
       <div id="fileTree" class="tree">
-        <p class="muted small pad">Choose a project folder to see its files here.</p>
+        <p class="muted small pad">Create an app with <strong>+ New App</strong> to see and edit its files here.</p>
       </div>
     </aside>
     <div class="resize-handle" id="handleLeft" title="Drag to resize"></div>
 
-    <!-- Center: code / preview -->
+    <!-- Center: code editor / live preview -->
     <main class="panel center-panel">
       <div class="tabs" role="tablist">
-        <button class="tab active" id="tabCodeBtn" type="button" data-tab="code">Code</button>
-        <button class="tab" id="tabPreviewBtn" type="button" data-tab="preview">Preview <span id="previewDot" class="dot" hidden></span></button>
+        <button class="tab active" id="tabCodeBtn" type="button" data-tab="code">Code Editor <span id="dirtyDot" class="dot warn" hidden title="Unsaved changes"></span></button>
+        <button class="tab" id="tabPreviewBtn" type="button" data-tab="preview">Live Preview <span id="previewDot" class="dot" hidden></span></button>
         <span class="spacer"></span>
         <span id="codeTitle" class="hint"></span>
       </div>
       <section id="codePane" class="tab-pane">
         <div id="codePlaceholder" class="placeholder">
-          <div class="placeholder-icon">🗂️</div>
-          <p>Pick a file on the left to view its code.<br>Ask the AI in the chat panel and watch your project change here.</p>
+          <div class="placeholder-icon">💻</div>
+          <h3>Ready to code</h3>
+          <p>Click <strong>+ New App</strong>, enter an app name, and we'll create the folder and starter files automatically.<br>Click any file on the left to edit it right here.</p>
+          <div class="placeholder-actions">
+            <button class="btn primary small" type="button" id="codeNewAppBtn">+ Create New App</button>
+            <button class="btn secondary small" type="button" id="codeNewFileBtn">+ New File</button>
+          </div>
         </div>
-        <div id="codeContent" class="code-view" hidden></div>
+        <div id="editorWrap" class="editor-wrap" hidden>
+          <div class="editor-toolbar">
+            <span id="editorFileBadge" class="editor-file-badge">index.html</span>
+            <span id="editorDirtyLabel" class="editor-dirty-label" hidden>Unsaved</span>
+            <span class="spacer"></span>
+            <button id="saveFileBtn" class="btn primary small" type="button" title="Save file (Ctrl+S)">Save</button>
+            <button id="saveAndPreviewBtn" class="btn secondary small" type="button" title="Save and show live preview">Save &amp; Preview</button>
+            <button id="revertFileBtn" class="btn secondary small" type="button" hidden title="Discard unsaved changes">Revert</button>
+            <button id="renameFileBtn" class="btn secondary small" type="button" title="Rename this file">Rename</button>
+            <button id="deleteFileBtn" class="btn danger-ghost small" type="button" title="Delete this file">Delete</button>
+          </div>
+          <div class="editor-body">
+            <div id="editorLines" class="editor-lines" aria-hidden="true">1</div>
+            <textarea id="codeEditor" class="code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-label="Code editor"></textarea>
+          </div>
+          <div class="editor-status">
+            <span id="editorLang">Text</span>
+            <span id="editorStats">1 line · 0 chars</span>
+            <span class="spacer"></span>
+            <span class="muted">Ctrl+S to save · Tab inserts 2 spaces</span>
+          </div>
+        </div>
       </section>
       <section id="previewPane" class="tab-pane" hidden>
         <div class="preview-toolbar">
           <button id="startStopPreviewBtn" class="btn primary small" type="button">▶ Start preview</button>
+          <select id="previewModeSelect" class="preview-mode-select" aria-label="Preview mode" title="Choose how to run your app preview">
+            <option value="auto">Auto</option>
+            <option value="dev">Dev server</option>
+            <option value="static">Static page</option>
+          </select>
+          <button id="testAppBtn" class="btn secondary small" type="button" title="Check your app for broken links, syntax errors, or failing tests">🧪 Test app</button>
+          <button id="appKeysBtn" class="btn secondary small" type="button" title="Add API keys (.env) used by the app you are building">🔑 App Keys</button>
           <span id="previewState" class="hint">Not running</span>
           <span class="spacer"></span>
+          <button id="demoFullscreenBtn" class="btn primary small" type="button" hidden title="Open an exact full-window demo preview inside this tab">⛶ Full window</button>
+          <a id="openPreviewTabBtn" class="btn secondary small" href="/preview/" target="_blank" rel="noopener noreferrer" hidden title="Open your live app in its own browser tab/window">↗ New tab</a>
           <button id="refreshPreviewBtn" class="btn secondary small" type="button" title="Reload preview">↻</button>
+        </div>
+        <div id="previewErrorBanner" class="preview-error-banner" hidden>
+          <div class="peb-text">
+            <strong>⚠️ App problem detected:</strong>
+            <span id="previewErrorText"></span>
+          </div>
+          <div class="peb-actions">
+            <button id="fixPreviewErrorBtn" class="btn primary small" type="button">✨ Fix it for me</button>
+            <button id="dismissPreviewErrorBtn" class="btn ghost small" type="button" title="Dismiss">✕</button>
+          </div>
         </div>
         <div id="previewPlaceholder" class="placeholder">
           <div class="placeholder-icon">🚀</div>
-          <p>See your app live here.<br>Works with a plain <code>index.html</code> project or an npm <code>dev</code> script.</p>
-          <button class="btn primary small" type="button" id="previewStartBtn2">▶ Start preview</button>
+          <h3>See your app live here</h3>
+          <p>Give your app a name to create its folder automatically, or import from GitHub, then test live with mic, speakers, URLs, and API keys enabled.</p>
+          <div class="placeholder-actions">
+            <button class="btn primary small" type="button" id="previewStartBtn2">▶ Start preview</button>
+            <button class="btn secondary small" type="button" id="placeholderNewAppBtn">+ New / GitHub App</button>
+          </div>
         </div>
-        <iframe id="previewFrame" title="Live preview of your project" hidden></iframe>
+        <iframe id="previewFrame" title="Live preview of your project" allow="microphone; camera; autoplay; speaker-selection; clipboard-read; clipboard-write; display-capture; geolocation; fullscreen; payment; usb; serial; hid" hidden></iframe>
         <div id="previewLog" class="preview-log" hidden></div>
       </section>
     </main>
     <div class="resize-handle" id="handleRight" title="Drag to resize"></div>
 
-    <!-- Chat -->
+    <!-- AI Coder -->
     <aside class="panel chat-panel" id="chatPanel">
-      <div class="panel-head"><strong>Chat</strong><span id="runSpinner" class="spinner" hidden></span></div>
+      <div class="panel-head">
+        <strong>AI Coder</strong>
+        <span id="runSpinner" class="spinner" hidden></span>
+        <span class="spacer"></span>
+        <button id="undoBtn" class="btn secondary small" type="button" hidden title="Restore your app to before the last AI change">↶ Undo</button>
+        <button id="newChatBtn" class="btn ghost small" type="button" title="Clear task history">Clear</button>
+      </div>
       <div id="messages" class="messages" aria-live="polite">
         <div class="empty-state" id="emptyState">
-          <div class="empty-icon">💬</div>
-          <h3>What should we build?</h3>
-          <p>Describe it — the agent edits your files, runs commands, tests, and fixes problems itself.</p>
+          <div class="empty-icon">💡</div>
+          <h3>Turn your idea into a working app</h3>
+          <p>No coding experience needed. Pick a visual website look below, follow the 4-step guide, or describe your idea in plain English.</p>
+          <div class="empty-cta-row">
+            <button class="btn primary small" type="button" id="emptyTemplatesBtn">🎨 Website Templates</button>
+            <button class="btn secondary small" type="button" id="emptyGuideBtn">🧭 Step-by-Step Guide</button>
+          </div>
+          <div class="starter-ideas">
+            <button class="starter-btn" type="button" data-open-template="blog">📰 Start a Blog Website (with visual preview)</button>
+            <button class="starter-btn" type="button" data-open-template="business">🏢 Build a Small Business Website</button>
+            <button class="starter-btn" type="button" data-open-template="store">🛍️ Create an Online Shop with Cart</button>
+            <button class="starter-btn" type="button" data-quick="Review my app files, fix any bugs or broken links, and make sure everything works smoothly.">🧪 Check &amp; fix my current app</button>
+          </div>
         </div>
       </div>
       <div class="composer">
         <div class="quick-chips">
-          <button class="chip" type="button" data-quick="Start the app preview, run the project's tests or build, fix any errors you find, and check again until it runs cleanly. Report what you fixed.">🧪 Test my app &amp; fix problems</button>
-          <button class="chip" type="button" data-quick="Improve the user interface: make it cleaner, more modern and easier to use. Keep everything working.">✨ Improve UI</button>
-          <button class="chip" type="button" data-quick="Review the project for bugs and errors, fix them, and run the tests to confirm everything passes.">🐛 Fix errors</button>
+          <button class="chip chip-accent" type="button" id="chipTemplatesBtn">🎨 Templates</button>
+          <button class="chip" type="button" id="chipGuideBtn">🧭 Guide</button>
+          <button class="chip" type="button" data-quick="Test my app, check for any broken links or errors, fix what you find, and summarize what changed in plain English.">🧪 Test &amp; fix</button>
+          <button class="chip" type="button" data-quick="Improve the look and layout of the app so it feels clean, modern, and easy to use. Keep everything working.">✨ Improve UI</button>
+          <button class="chip" type="button" data-quick="Make the layout responsive so it looks great on both phones and desktop screens.">📱 Responsive</button>
         </div>
-        <textarea id="promptInput" rows="3" placeholder="Describe the coding task… (Enter to send)"></textarea>
+        <div class="idea-tip">Tip: Share your <strong>app/site name</strong>, <strong>favorite colors</strong>, and <strong>pages</strong> — or tap <strong>🎨 Templates</strong> to build a prompt visually.</div>
+        <textarea id="promptInput" rows="3" placeholder="Tell me your idea in plain English… e.g. 'Build a blue and yellow blog named Vincent with Home, Blog, About, and Contact pages'"></textarea>
         <div class="composer-row">
-          <span id="composerHint" class="hint">Choose a project folder to begin.</span>
+          <span id="composerHint" class="hint">Click + New App to start.</span>
           <span class="inline">
             <button id="stopBtn" class="btn danger small" type="button" hidden>■ Stop</button>
-            <button id="sendBtn" class="btn primary small" type="button">Send ➤</button>
+            <button id="sendBtn" class="btn primary small" type="button">Run ➤</button>
           </span>
         </div>
       </div>
     </aside>
   </div>
 
-  <!-- ================= ACTIVITY / TERMINAL STRIP ================= -->
+  <!-- ================= ACTIVITY / PROGRESS STRIP ================= -->
   <footer class="activity-strip" id="activityStrip">
     <button class="strip-head" id="activityToggle" type="button">
-      <span id="activityChevron">▾</span> Activity &amp; terminal
+      <span id="activityChevron">▾</span> What the AI is doing
       <span class="spacer"></span>
       <span id="clearActivityBtn" class="btn ghost small" role="button" tabindex="0">Clear</span>
     </button>
     <div id="activityList" class="activity-list">
-      <p class="muted small">Agent activity and preview logs will appear here.</p>
+      <p class="muted small">Live AI steps and app test results appear here.</p>
     </div>
   </footer>
+</div>
+
+<!-- ================= MODAL: New / GitHub / Switch App ================= -->
+<div id="newAppBackdrop" class="modal-backdrop" hidden></div>
+<div id="newAppModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="newAppTitle" hidden>
+  <div class="modal-head">
+    <h2 id="newAppTitle">Name your new app</h2>
+    <button id="newAppClose" class="icon-btn dark-close" type="button" title="Close">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="modal-tabs" role="tablist">
+      <button type="button" class="tab active" id="modalTabTemplate" data-modal-pane="template">✨ New App</button>
+      <button type="button" class="tab" id="modalTabGithub" data-modal-pane="github">🐙 Import from GitHub</button>
+    </div>
+
+    <div id="modalPaneTemplate">
+      <p class="muted small modal-lead">Enter a name for your app and we'll create its folder and starter code automatically.</p>
+      <label class="field"><span>App name</span>
+        <input id="newAppName" type="text" placeholder="e.g. Recipe Book, Budget Tracker, Space Game" maxlength="60">
+      </label>
+      <div class="slug-preview" id="newAppFolderPreview">Folder created automatically: <code>workspace/my-new-app/</code></div>
+      <div class="field"><span>Starter code</span>
+        <div class="template-grid template-grid-4" id="templateGrid">
+          <button type="button" class="tpl-card selected" data-tpl="webapp">
+            <span class="tpl-icon">📋</span>
+            <strong>Web App</strong>
+            <span class="muted small">HTML, CSS &amp; JS tracker</span>
+          </button>
+          <button type="button" class="tpl-card" data-tpl="website">
+            <span class="tpl-icon">🌐</span>
+            <strong>Website</strong>
+            <span class="muted small">Multi-file landing page</span>
+          </button>
+          <button type="button" class="tpl-card" data-tpl="game">
+            <span class="tpl-icon">🎮</span>
+            <strong>Mini Game</strong>
+            <span class="muted small">Playable JS game</span>
+          </button>
+          <button type="button" class="tpl-card" data-tpl="blank">
+            <span class="tpl-icon">📄</span>
+            <strong>Blank</strong>
+            <span class="muted small">Clean starter files</span>
+          </button>
+        </div>
+      </div>
+      <div id="websiteTemplateHelper" class="website-tpl-helper" hidden>
+        <div class="wth-head">
+          <strong>Preview a website style &amp; ready-made prompt</strong>
+          <button type="button" class="btn ghost small" id="wthOpenGalleryBtn">Customize colors &amp; pages →</button>
+        </div>
+        <p class="muted small">Pick a layout below and we'll prepare a plain-English starter prompt automatically once your website folder is created.</p>
+        <div id="miniWebsiteTemplates" class="mini-tpl-grid"></div>
+      </div>
+      <div class="row modal-actions">
+        <button id="createNewAppBtn" class="btn primary" type="button">Create App &amp; Start Coding</button>
+        <button id="newAppCancelBtn" class="btn secondary" type="button">Cancel</button>
+      </div>
+    </div>
+
+    <div id="modalPaneGithub" hidden>
+      <label class="field"><span>GitHub repository URL or owner/repo</span>
+        <input id="cloneUrlInput" type="text" placeholder="e.g. https://github.com/owner/repo or owner/repo">
+      </label>
+      <div id="githubCloneSavedCard" class="gh-saved-card" hidden>
+        <div class="gh-saved-info">
+          <span class="dot ok"></span>
+          <div>
+            <strong>Saved GitHub token ready</strong>
+            <div class="muted small">We'll use it automatically for private repos — no need to paste it again.</div>
+          </div>
+        </div>
+        <button id="changeCloneTokenBtn" class="btn secondary small" type="button">Use different token</button>
+      </div>
+      <div id="cloneTokenFieldWrap">
+        <label class="field"><span>GitHub token <span class="muted small">(optional — only for private repositories)</span></span>
+          <input id="cloneTokenInput" type="password" placeholder="Leave blank for public repos · ghp_… or github_pat_…" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="muted small"><strong>Public repo?</strong> Leave this blank. <strong>Private repo?</strong> Create a free token at
+          <a href="https://github.com/settings/tokens/new?scopes=repo&description=AI%20Coding%20Assistant" target="_blank" rel="noopener noreferrer">github.com/settings/tokens</a>
+          (check <strong>repo</strong>) and paste it here, or save it once in <strong>⚙ Settings</strong>.</p>
+        <label id="saveCloneTokenWrap" class="check small" hidden>
+          <input id="saveCloneTokenCheck" type="checkbox" checked>
+          <span>Save this token securely in <strong>⚙ Settings</strong> for future private imports</span>
+        </label>
+      </div>
+      <p class="muted small">Downloads the repository into your workspace, installs any npm packages automatically, and starts the preview.</p>
+      <div id="cloneStatusMsg" class="alert" hidden></div>
+      <div id="cloneErrorMsg" class="alert warn" hidden></div>
+      <div class="row modal-actions">
+        <button id="cloneRepoBtn" class="btn primary" type="button">Import &amp; Preview Repo</button>
+        <button id="cloneCancelBtn" class="btn secondary" type="button">Cancel</button>
+      </div>
+    </div>
+
+    <div id="existingProjectsWrap" class="existing-projects" hidden>
+      <div class="small muted">Or switch to an existing app:</div>
+      <div id="existingProjectsList" class="existing-projects-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= MODAL: File / Folder / Rename ================= -->
+<div id="entryBackdrop" class="modal-backdrop" hidden></div>
+<div id="entryModal" class="modal modal-compact" role="dialog" aria-modal="true" aria-labelledby="entryModalTitle" hidden>
+  <div class="modal-head">
+    <h2 id="entryModalTitle">New file</h2>
+    <button id="entryClose" class="icon-btn dark-close" type="button" title="Close">✕</button>
+  </div>
+  <div class="modal-body">
+    <p id="entryModalHelp" class="muted small modal-lead"></p>
+    <label class="field"><span id="entryModalLabel">File name</span>
+      <input id="entryNameInput" type="text" placeholder="e.g. script.js or components/header.js" autocomplete="off" spellcheck="false">
+    </label>
+    <div class="row modal-actions">
+      <button id="entryConfirmBtn" class="btn primary small" type="button">Create</button>
+      <button id="entryCancelBtn" class="btn secondary small" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= MODAL: App API Keys (.env) ================= -->
+<div id="appKeysBackdrop" class="modal-backdrop" hidden></div>
+<div id="appKeysModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="appKeysTitle" hidden>
+  <div class="modal-head">
+    <h2 id="appKeysTitle">App API Keys &amp; Environment (.env)</h2>
+    <button id="appKeysClose" class="icon-btn dark-close" type="button" title="Close">✕</button>
+  </div>
+  <div class="modal-body">
+    <p class="muted small">Keys saved here are stored privately in this app's <code>.env</code> file, automatically passed when your app runs or tests, and hidden from logs.</p>
+    <div id="appKeysList" class="app-keys-list"></div>
+    <div class="app-key-form">
+      <label class="field"><span>Key name</span>
+        <input id="appKeyNameInput" type="text" placeholder="e.g. OPENAI_API_KEY, GEMINI_API_KEY, GITHUB_TOKEN" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="field"><span>Value</span>
+        <input id="appKeyValueInput" type="password" placeholder="Paste API key or value…" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row">
+        <button id="saveAppKeyBtn" class="btn primary small" type="button">Save key</button>
+        <button id="useSavedHfInAppBtn" class="btn secondary small" type="button" hidden>Use my saved HF token as HF_TOKEN</button>
+        <button id="useSavedGithubInAppBtn" class="btn secondary small" type="button" hidden>Use my saved GitHub token as GITHUB_TOKEN</button>
+        <button id="appKeysDoneBtn" class="btn secondary small" type="button">Done</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- ================= DRAWER: Models / Compare / Settings ================= -->
@@ -202,15 +422,15 @@
         <button id="validateTokenBtn" class="btn secondary small" type="button">Test saved token</button>
         <button id="removeTokenBtn" class="btn danger-ghost small" type="button">Remove token</button>
       </div>
-      <p class="muted small" id="tokenStorageNote">🔒 Stored securely on this server, never shown again.</p>
+      <p class="muted small" id="tokenStorageNote">🔒 Token storage status loads from the server, never shown again.</p>
     </div>
 
     <div class="card">
       <h2>OpenRouter free models <span class="badge free">FREE key</span></h2>
       <p class="row-status"><span id="dotOrToken" class="dot"></span><span id="orTokenStatus">No OpenRouter key saved.</span></p>
-      <p class="muted">Models ending in <code>:free</code> are genuinely $0. Create a free key (no card) at
+      <p class="muted">Models ending in <code>:free</code> are genuinely $0. Create a free <strong>API key</strong> (no card — not a Provisioning key) at
         <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer">openrouter.ai/settings/keys</a>,
-        then paste it here. Free accounts: 50 requests/day.</p>
+        then paste the <code>sk-or-…</code> value here. Free accounts: 50 requests/day.</p>
       <label class="field"><span>OpenRouter API key</span>
         <span class="inline">
           <input id="orTokenInput" type="password" placeholder="sk-or-…" autocomplete="off" spellcheck="false">
@@ -224,10 +444,27 @@
     </div>
 
     <div class="card">
+      <h2>GitHub token <span class="muted small">(optional — private repos &amp; GitHub APIs)</span></h2>
+      <p class="row-status"><span id="dotGhToken" class="dot"></span><span id="ghTokenStatus">No GitHub token saved (only needed for private repositories).</span></p>
+      <p class="muted">Public repositories need <strong>no token</strong>. To import private repositories or give an app <code>GITHUB_TOKEN</code>, create a free token at
+        <a href="https://github.com/settings/tokens/new?scopes=repo&description=AI%20Coding%20Assistant" target="_blank" rel="noopener noreferrer">github.com/settings/tokens</a>
+        with the <strong>repo</strong> scope (or fine-grained <strong>Contents: Read</strong>), then paste it here.</p>
+      <label class="field"><span>GitHub token</span>
+        <span class="inline">
+          <input id="ghTokenInput" type="password" placeholder="ghp_… or github_pat_…" autocomplete="off" spellcheck="false">
+          <button id="saveGhTokenBtn" class="btn primary small" type="button">Save &amp; verify</button>
+        </span>
+      </label>
+      <div class="row">
+        <button id="validateGhTokenBtn" class="btn secondary small" type="button">Test saved token</button>
+        <button id="removeGhTokenBtn" class="btn danger-ghost small" type="button">Remove token</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>OpenCode coding engine</h2>
       <p class="row-status"><span id="dotOpenCode2" class="dot"></span><span id="opencodeStatus">Checking…</span></p>
-      <p class="muted">The app drives OpenCode for you — no terminal needed. Missing? Install here (needs Node.js)
-      or run <code>npm install -g opencode-ai</code> yourself, then Detect.</p>
+      <p class="muted">The app drives OpenCode for you — no terminal needed. If OpenCode isn't installed, the built-in AI builder works automatically with your OpenRouter or Hugging Face key.</p>
       <label class="field"><span>OpenCode path (optional override)</span>
         <span class="inline">
           <input id="opencodePathInput" type="text" placeholder="Leave empty to auto-detect">
@@ -258,14 +495,133 @@
       </label>
       <label class="check">
         <input id="autoApproveInput" type="checkbox">
-        <span>Auto-approve OpenCode permission prompts <span class="muted">(faster runs — only on projects you trust; version-control your work)</span></span>
+        <span>Auto-approve OpenCode permission prompts <span class="muted">(faster runs — only on projects you trust)</span></span>
       </label>
       <div class="row"><button id="savePrefsBtn" class="btn secondary small" type="button">Save preferences</button></div>
     </div>
   </section>
 </aside>
 
+<!-- ================= FULL-WINDOW DEMO PREVIEW ================= -->
+<div id="demoOverlay" class="demo-overlay" role="dialog" aria-modal="true" aria-label="Full-window app demo preview" hidden>
+  <header class="demo-bar">
+    <span class="demo-badge">LIVE DEMO</span>
+    <strong id="demoAppName" class="demo-app-name">App Preview</strong>
+    <span id="demoUrlPill" class="demo-url">/preview/</span>
+    <span class="spacer"></span>
+    <div class="demo-sizes" role="group" aria-label="Preview screen size">
+      <button type="button" class="demo-size-btn active" data-demo-size="desktop" title="Full desktop width">Desktop</button>
+      <button type="button" class="demo-size-btn" data-demo-size="tablet" title="Tablet width (768px)">Tablet</button>
+      <button type="button" class="demo-size-btn" data-demo-size="phone" title="Phone width (390px)">Phone</button>
+    </div>
+    <button id="demoReloadBtn" class="btn secondary small" type="button" title="Reload live demo">↻ Reload</button>
+    <a id="demoOpenTabLink" class="btn secondary small" href="/preview/" target="_blank" rel="noopener noreferrer" title="Open as its own browser tab/window">↗ New tab</a>
+    <button id="demoCloseBtn" class="btn primary small" type="button" title="Back to workspace (Esc)">✕ Close</button>
+  </header>
+  <div id="demoErrorBanner" class="preview-error-banner" hidden>
+    <div class="peb-text">
+      <strong>⚠️ Error in your app:</strong>
+      <span id="demoErrorText"></span>
+    </div>
+    <div class="peb-actions">
+      <button id="demoFixErrorBtn" class="btn primary small" type="button">✨ Fix it for me</button>
+      <button id="demoDismissErrorBtn" class="btn ghost small" type="button" title="Dismiss">✕</button>
+    </div>
+  </div>
+  <main id="demoStage" class="demo-stage size-desktop">
+    <div id="demoPlaceholder" class="demo-placeholder" hidden>
+      <div class="placeholder-icon">🚀</div>
+      <h3 id="demoPlaceholderTitle">Starting your live demo…</h3>
+      <p id="demoPlaceholderMsg">Your exact app preview is loading. You can test buttons, forms, mic, speakers, URLs, and APIs right here.</p>
+      <div class="placeholder-actions">
+        <button id="demoRetryBtn" class="btn primary small" type="button">▶ Start preview</button>
+        <button id="demoBackBtn" class="btn secondary small" type="button">Back to editor</button>
+      </div>
+    </div>
+    <div id="demoFrameWrap" class="demo-frame-wrap" hidden>
+      <iframe id="demoFrame" title="Exact full-window demo preview of your app" allow="microphone; camera; autoplay; speaker-selection; clipboard-read; clipboard-write; display-capture; geolocation; fullscreen; payment; usb; serial; hid"></iframe>
+    </div>
+  </main>
+</div>
+
+<!-- ================= MODAL: Visual Website Template Gallery ================= -->
+<div id="templatesBackdrop" class="modal-backdrop" hidden></div>
+<div id="templatesModal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="templatesModalTitle" hidden>
+  <div class="modal-head">
+    <h2 id="templatesModalTitle">🎨 Visual Website Templates &amp; Prompt Builder</h2>
+    <button id="templatesClose" class="icon-btn dark-close" type="button" title="Close">✕</button>
+  </div>
+  <div class="modal-body tpl-modal-body">
+    <div class="tpl-gallery-col">
+      <p class="muted small modal-lead">Click a layout to preview what your website can look like — no coding needed. We turn your choices into a clear request automatically.</p>
+      <div id="visualTemplateGrid" class="visual-tpl-grid"></div>
+    </div>
+    <div class="tpl-customizer-col">
+      <div class="customizer-preview-wrap">
+        <div id="tplLiveMockup"></div>
+        <div class="customizer-preview-caption">
+          <strong id="tplSelectedTitle">Blog &amp; Articles</strong>
+          <span id="tplSelectedBestFor" class="muted small"></span>
+        </div>
+      </div>
+      <label class="field"><span>Your website or brand name</span>
+        <input id="tplSiteName" type="text" placeholder="e.g. Vincent Blog, Sunny Cafe, Maya Photos" maxlength="60">
+      </label>
+      <div class="field"><span>Color theme</span>
+        <div id="tplThemeSwatches" class="theme-swatches"></div>
+      </div>
+      <div class="field"><span>Pages to include</span>
+        <div id="tplPageChecks" class="page-checks"></div>
+      </div>
+      <label class="field"><span>Your extra ideas <span class="muted small">(in plain English, optional)</span></span>
+        <textarea id="tplExtraIdea" rows="2" placeholder="e.g. Add a search box for posts and a newsletter signup."></textarea>
+      </label>
+      <label class="field"><span>Ready-made prompt <span class="muted small">(you can edit this too)</span></span>
+        <textarea id="tplPromptPreview" rows="5"></textarea>
+      </label>
+      <div class="row modal-actions">
+        <button id="tplBuildNowBtn" class="btn primary" type="button">✨ Build This Website Now</button>
+        <button id="tplFillPromptBtn" class="btn secondary" type="button">Fill prompt box</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= MODAL: Beginner Coding & Idea Guide ================= -->
+<div id="guideBackdrop" class="modal-backdrop" hidden></div>
+<div id="guideModal" class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="guideModalTitle" hidden>
+  <div class="modal-head">
+    <h2 id="guideModalTitle">🧭 Your Plain-English Idea-to-App Guide</h2>
+    <button id="guideClose" class="icon-btn dark-close" type="button" title="Close">✕</button>
+  </div>
+  <div class="modal-body guide-body">
+    <section class="guide-section">
+      <h3>Your 4-step path from idea to working website</h3>
+      <p class="muted small">You don't need to know code — just follow these four simple steps and check them off as you go.</p>
+      <div id="guideStepsList" class="guide-steps"></div>
+    </section>
+
+    <section class="guide-section">
+      <h3>How to tell the AI what you want (Before → After)</h3>
+      <p class="muted small">The more you describe the look, pages, and buttons in plain English, the better your result. Click <strong>Try this</strong> on any example to test it.</p>
+      <div id="guideExamplesList" class="guide-examples"></div>
+    </section>
+
+    <section class="guide-section">
+      <h3>What the files in your folder actually do</h3>
+      <p class="muted small">Peek inside <strong>Files</strong> anytime — learning these 4 pieces makes everything feel much less mysterious.</p>
+      <div id="guideGlossaryList" class="guide-glossary"></div>
+    </section>
+
+    <div class="row modal-actions">
+      <button id="guideOpenTemplatesBtn" class="btn primary" type="button">🎨 Pick a Visual Website Template</button>
+      <button id="guideCloseBtn" class="btn secondary" type="button">Back to workspace</button>
+    </div>
+  </div>
+</div>
+
 <div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="/templates.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

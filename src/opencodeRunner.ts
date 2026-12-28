@@ -358,11 +358,21 @@ export class RunHandle {
   }
 }
 
+export type SpawnFn = typeof spawn;
+export type SpawnSyncFn = typeof spawnSync;
+
 export class OpenCodeRunner {
   private detectCache = new Map<string, OpenCodeInfo>();
+  private readonly spawnFn: SpawnFn;
+  private readonly spawnSyncFn: SpawnSyncFn;
+
+  constructor(opts: { spawnFn?: SpawnFn; spawnSyncFn?: SpawnSyncFn } = {}) {
+    this.spawnFn = opts.spawnFn ?? spawn;
+    this.spawnSyncFn = opts.spawnSyncFn ?? spawnSync;
+  }
 
   private runCapture(exe: string, args: string[], timeoutMs = 20_000): { rc: number; out: string } {
-    const res = spawnSync(exe, args, {
+    const res = this.spawnSyncFn(exe, args, {
       encoding: "utf-8",
       timeout: timeoutMs,
       stdio: ["ignore", "pipe", "pipe"],
@@ -585,7 +595,7 @@ export class OpenCodeRunner {
     if (opts.extraEnv) {
       Object.assign(env, opts.extraEnv);
     }
-    const proc = spawn(info.path, args, {
+    const proc = this.spawnFn(info.path, args, {
       cwd: projectDir,
       env,
       stdio: ["ignore", "pipe", "pipe"],
